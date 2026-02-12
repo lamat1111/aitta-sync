@@ -261,6 +261,22 @@ export class SyncEngine {
   }
 
   /**
+   * Force full sync by clearing metadata
+   *
+   * Clears local sync metadata so the next analyze() treats all files as new.
+   * Caller should trigger sync preview after this.
+   */
+  async forceFullSync(): Promise<void> {
+    if (!this.metadataManager) {
+      throw new Error('SyncEngine not initialized');
+    }
+    // ADVN-02: Clear local sync metadata
+    await this.metadataManager.clearState();
+    // After clearing, the next analyze() call will treat all files as new
+    // (no metadata = compare mtimes directly)
+  }
+
+  /**
    * Clean up resources
    */
   destroy(): void {

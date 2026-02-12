@@ -238,6 +238,15 @@ export class SyncMetadataManager {
   }
 
   /**
+   * Clear sync state - resets to empty state and saves locally
+   * Used for Force Full Sync feature
+   */
+  async clearState(): Promise<void> {
+    this.state = this.createEmptyState();
+    await this.saveLocal(this.state);
+  }
+
+  /**
    * Create empty initial state
    */
   private createEmptyState(): SyncState {

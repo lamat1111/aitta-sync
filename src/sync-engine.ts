@@ -18,6 +18,7 @@ import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer } from './sync-analyzer';
 import type { SyncPlan, SyncResult, ConflictResolution } from './sync-types';
+import { withRetry, classifyS3Error } from './error-handler';
 
 /**
  * SyncEngine - Orchestrates full sync workflow
@@ -150,8 +151,17 @@ export class SyncEngine {
         const stat = await this.plugin.app.vault.adapter.stat(action.path);
         const localMtime = stat?.mtime ?? Date.now();
 
-        // Upload file
-        await this.transferManager!.upload(action.path, content, localMtime);
+        // Upload file (with retry)
+        await withRetry(
+          () => this.transferManager!.upload(action.path, content, localMtime),
+          {
+            maxRetries: 3,
+            baseDelay: 1000,
+            onRetry: (attempt, err) => {
+              console.warn(`[QStorage Sync] Retry ${attempt}/3 for upload ${action.path}:`, err.message);
+            }
+          }
+        );
 
         // Update metadata
         this.metadataManager!.updateFileMetadata(action.path, {
@@ -166,9 +176,10 @@ export class SyncEngine {
         done++;
         onProgress?.(action.path, done, total);
       } catch (error: any) {
+        const classified = classifyS3Error(error);
         result.errors.push({
           path: action.path,
-          error: error.message || 'Unknown error',
+          error: classified.message,
         });
         done++;
       }
@@ -181,8 +192,17 @@ export class SyncEngine {
       try {
         onProgress?.(action.path, done, total);
 
-        // Download file
-        const { content, remoteMtime } = await this.transferManager!.downloadFile(action.path);
+        // Download file (with retry)
+        const { content, remoteMtime } = await withRetry(
+          () => this.transferManager!.downloadFile(action.path),
+          {
+            maxRetries: 3,
+            baseDelay: 1000,
+            onRetry: (attempt, err) => {
+              console.warn(`[QStorage Sync] Retry ${attempt}/3 for download ${action.path}:`, err.message);
+            }
+          }
+        );
 
         // Ensure parent directory exists
         const pathParts = action.path.split('/');
@@ -211,9 +231,10 @@ export class SyncEngine {
         done++;
         onProgress?.(action.path, done, total);
       } catch (error: any) {
+        const classified = classifyS3Error(error);
         result.errors.push({
           path: action.path,
-          error: error.message || 'Unknown error',
+          error: classified.message,
         });
         done++;
       }
@@ -226,8 +247,17 @@ export class SyncEngine {
       try {
         onProgress?.(action.path, done, total);
 
-        // Delete from remote
-        await this.transferManager.deleteRemote(action.path);
+        // Delete from remote (with retry)
+        await withRetry(
+          () => this.transferManager.deleteRemote(action.path),
+          {
+            maxRetries: 3,
+            baseDelay: 1000,
+            onRetry: (attempt, err) => {
+              console.warn(`[QStorage Sync] Retry ${attempt}/3 for deletion ${action.path}:`, err.message);
+            }
+          }
+        );
 
         // Remove from metadata
         this.metadataManager.removeFileMetadata(action.path);
@@ -236,9 +266,10 @@ export class SyncEngine {
         done++;
         onProgress?.(action.path, done, total);
       } catch (error: any) {
+        const classified = classifyS3Error(error);
         result.errors.push({
           path: action.path,
-          error: error.message || 'Unknown error',
+          error: classified.message,
         });
         done++;
       }
@@ -307,7 +338,16 @@ export class SyncEngine {
             const stat = await this.plugin.app.vault.adapter.stat(resolution.path);
             const localMtime = stat?.mtime ?? Date.now();
 
-            await this.transferManager.upload(resolution.path, content, localMtime);
+            await withRetry(
+              () => this.transferManager.upload(resolution.path, content, localMtime),
+              {
+                maxRetries: 3,
+                baseDelay: 1000,
+                onRetry: (attempt, err) => {
+                  console.warn(`[QStorage Sync] Retry ${attempt}/3 for conflict resolution upload ${resolution.path}:`, err.message);
+                }
+              }
+            );
 
             this.metadataManager.updateFileMetadata(resolution.path, {
               localMtime,
@@ -323,7 +363,16 @@ export class SyncEngine {
 
           case 'keep_remote': {
             // Download remote version to local
-            const { content, remoteMtime } = await this.transferManager.downloadFile(resolution.path);
+            const { content, remoteMtime } = await withRetry(
+              () => this.transferManager.downloadFile(resolution.path),
+              {
+                maxRetries: 3,
+                baseDelay: 1000,
+                onRetry: (attempt, err) => {
+                  console.warn(`[QStorage Sync] Retry ${attempt}/3 for conflict resolution download ${resolution.path}:`, err.message);
+                }
+              }
+            );
 
             // Ensure parent directory exists
             const pathParts = resolution.path.split('/');
@@ -352,7 +401,16 @@ export class SyncEngine {
 
           case 'keep_both': {
             // Download remote version and save as conflict copy
-            const { content, remoteMtime } = await this.transferManager.downloadFile(resolution.path);
+            const { content, remoteMtime } = await withRetry(
+              () => this.transferManager.downloadFile(resolution.path),
+              {
+                maxRetries: 3,
+                baseDelay: 1000,
+                onRetry: (attempt, err) => {
+                  console.warn(`[QStorage Sync] Retry ${attempt}/3 for conflict copy download ${resolution.path}:`, err.message);
+                }
+              }
+            );
 
             // Generate conflict copy path: insert -conflict-YYYY-MM-DDTHH-MM-SS before extension
             const conflictPath = this.generateConflictCopyPath(resolution.path);
@@ -372,7 +430,16 @@ export class SyncEngine {
             await this.plugin.app.vault.adapter.writeBinary(conflictPath, content);
 
             // Upload conflict copy to remote (so it syncs to other devices)
-            await this.transferManager.upload(conflictPath, content, remoteMtime);
+            await withRetry(
+              () => this.transferManager.upload(conflictPath, content, remoteMtime),
+              {
+                maxRetries: 3,
+                baseDelay: 1000,
+                onRetry: (attempt, err) => {
+                  console.warn(`[QStorage Sync] Retry ${attempt}/3 for conflict copy upload ${conflictPath}:`, err.message);
+                }
+              }
+            );
 
             // Update metadata for conflict copy
             this.metadataManager.updateFileMetadata(conflictPath, {
@@ -389,7 +456,16 @@ export class SyncEngine {
             const localContent = await this.plugin.app.vault.adapter.readBinary(resolution.path);
 
             // Upload local version to remote
-            await this.transferManager.upload(resolution.path, localContent, localMtime);
+            await withRetry(
+              () => this.transferManager.upload(resolution.path, localContent, localMtime),
+              {
+                maxRetries: 3,
+                baseDelay: 1000,
+                onRetry: (attempt, err) => {
+                  console.warn(`[QStorage Sync] Retry ${attempt}/3 for original file upload ${resolution.path}:`, err.message);
+                }
+              }
+            );
 
             this.metadataManager.updateFileMetadata(resolution.path, {
               localMtime,
@@ -408,9 +484,10 @@ export class SyncEngine {
         done++;
         onProgress?.(resolution.path, done, total);
       } catch (error: any) {
+        const classified = classifyS3Error(error);
         result.errors.push({
           path: resolution.path,
-          error: error.message || 'Unknown error',
+          error: classified.message,
         });
         done++;
       }

@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type QStorageSyncPlugin from './main';
+import { testConnection } from './qstorage-client';
 
 export interface QStorageSyncSettings {
   accessKeyId: string;
@@ -46,7 +47,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
     linksEl.createEl('br');
     linksEl.createEl('a', {
       text: 'QStorage Documentation',
-      href: 'https://quilibrium.com/docs/qstorage',
+      href: 'https://docs.quilibrium.com/docs/category/qstorage/',
     });
 
     containerEl.createDiv({ cls: 'setting-item-separator' });
@@ -117,18 +118,63 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           })
       );
 
-    // Test Connection button (placeholder for Task 3)
-    new Setting(containerEl)
+    // Test Connection button with result display
+    const testConnectionSetting = new Setting(containerEl)
       .setName('Test Connection')
-      .setDesc('Verify your QStorage credentials and bucket access')
-      .addButton((button) =>
-        button
-          .setButtonText('Test Connection')
-          .setCta()
-          .onClick(async () => {
-            // Placeholder - will be wired in Task 3
-            new Notice('Test Connection functionality will be added in Task 3');
-          })
-      );
+      .setDesc('Verify your QStorage credentials and bucket access');
+
+    let testResultEl: HTMLDivElement;
+
+    testConnectionSetting.addButton((button) =>
+      button
+        .setButtonText('Test Connection')
+        .setCta()
+        .onClick(async () => {
+          // Validate required fields
+          if (!this.plugin.settings.accessKeyId || !this.plugin.settings.secretAccessKey || !this.plugin.settings.bucketName) {
+            new Notice('Please fill in Access Key ID, Secret Access Key, and Bucket Name');
+            return;
+          }
+
+          // Disable button and update text
+          button.setDisabled(true);
+          button.setButtonText('Testing...');
+
+          // Clear previous result
+          if (testResultEl) {
+            testResultEl.remove();
+          }
+
+          try {
+            const result = await testConnection({
+              accessKeyId: this.plugin.settings.accessKeyId,
+              secretAccessKey: this.plugin.settings.secretAccessKey,
+              bucketName: this.plugin.settings.bucketName,
+              bucketPrefix: this.plugin.settings.bucketPrefix,
+            });
+
+            // Show result via Notice
+            new Notice(result.message);
+
+            // Show inline result
+            testResultEl = containerEl.createDiv({
+              cls: `qstorage-test-result ${result.success ? 'qstorage-test-success' : 'qstorage-test-error'}`,
+              text: result.message,
+            });
+          } catch (error: any) {
+            const errorMsg = `Unexpected error: ${error.message || 'Unknown error'}`;
+            new Notice(errorMsg);
+
+            testResultEl = containerEl.createDiv({
+              cls: 'qstorage-test-result qstorage-test-error',
+              text: errorMsg,
+            });
+          } finally {
+            // Re-enable button
+            button.setDisabled(false);
+            button.setButtonText('Test Connection');
+          }
+        })
+    );
   }
 }

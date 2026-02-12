@@ -1,12 +1,14 @@
 import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type QStorageSyncPlugin from './main';
 import { testConnection } from './qstorage-client';
+import { ExclusionEngine } from './exclusion';
 
 export interface QStorageSyncSettings {
   accessKeyId: string;
   secretAccessKey: string;
   bucketName: string;
   bucketPrefix: string;
+  excludePatterns: string;  // One pattern per line
 }
 
 export const DEFAULT_SETTINGS: QStorageSyncSettings = {
@@ -14,6 +16,7 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   secretAccessKey: '',
   bucketName: '',
   bucketPrefix: '',
+  excludePatterns: '',
 };
 
 export class QStorageSyncSettingTab extends PluginSettingTab {
@@ -176,5 +179,48 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           }
         })
     );
+
+    // Sync Settings section
+    containerEl.createDiv({ cls: 'setting-item-separator' });
+    containerEl.createEl('h3', { text: 'Sync Settings' });
+
+    // Show default exclusions as static text
+    containerEl.createDiv({
+      cls: 'setting-item-description',
+      text: 'Default exclusions (always active): ' + ExclusionEngine.getDefaultPatterns().join(', '),
+    });
+
+    // Exclude Patterns text area
+    new Setting(containerEl)
+      .setName('Exclude Patterns')
+      .setDesc('Files matching these patterns will never be synced. One pattern per line. Supports glob patterns (*.tmp, videos/**).')
+      .addTextArea((text) => {
+        text
+          .setPlaceholder('*.tmp\n.DS_Store\nvideos/**')
+          .setValue(this.plugin.settings.excludePatterns)
+          .onChange(async (value) => {
+            this.plugin.settings.excludePatterns = value;
+            await this.plugin.saveSettings();
+          });
+
+        // Set text area size
+        text.inputEl.rows = 5;
+        text.inputEl.cols = 50;
+
+        // Validate patterns on blur (EXCL-06)
+        text.inputEl.addEventListener('blur', () => {
+          const currentValue = text.getValue();
+          const patterns = currentValue.split('\n').filter((p: string) => p.trim() !== '');
+          const exclusionEngine = new ExclusionEngine({ userPatterns: [] });
+
+          for (const pattern of patterns) {
+            const validation = exclusionEngine.validatePattern(pattern);
+            if (!validation.valid) {
+              new Notice(`Invalid pattern "${pattern}": ${validation.error}`);
+              return;
+            }
+          }
+        });
+      });
   }
 }

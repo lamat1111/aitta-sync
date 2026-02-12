@@ -72,3 +72,16 @@ export interface SyncPlan {
 export interface ExclusionConfig {
   userPatterns: string[];  // From settings (one per line)
 }
+
+/**
+ * SyncResult - result of sync execution
+ *
+ * Summary of operations performed during sync.
+ */
+export interface SyncResult {
+  uploaded: number;
+  downloaded: number;
+  deleted: number;
+  conflicts: number;
+  errors: Array<{ path: string; error: string }>;
+}

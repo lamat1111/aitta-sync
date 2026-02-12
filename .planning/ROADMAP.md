@@ -89,13 +89,12 @@ Plans:
   8. Network errors retry 3 times with exponential backoff (1s, 2s, 4s)
   9. File-specific errors don't block other files from syncing
   10. Error messages are specific (auth errors, bucket not found, etc.) with actionable guidance
-**Plans**: TBD
+**Plans:** 3 plans
 
 Plans:
-- [ ] 04-01: Auto-sync with debouncing
-- [ ] 04-02: Pause/resume state management
-- [ ] 04-03: Status bar indicator
-- [ ] 04-04: Error handling and retry logic
+- [ ] 04-01-PLAN.md — Error handling with retry logic, status bar component, and extended types
+- [ ] 04-02-PLAN.md — Auto-sync manager with debouncing, pause/resume, and sync engine retry integration
+- [ ] 04-03-PLAN.md — Full integration wiring into main plugin lifecycle and settings UI
 
 ## Progress
 
@@ -107,4 +106,4 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4
 | 1. Foundation & Configuration | 1/1 | Complete | 2026-02-12 |
 | 2. Core Sync Engine | 3/3 | Complete | 2026-02-12 |
 | 3. Manual Sync UI | 3/3 | Complete | 2026-02-12 |
-| 4. Auto-Sync & Resilience | 0/4 | Not started | - |
+| 4. Auto-Sync & Resilience | 0/3 | Not started | - |

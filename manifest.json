@@ -1,0 +1,10 @@
+{
+  "id": "obsidian-qstorage-sync",
+  "name": "QStorage Sync",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Sync your vault with Quilibrium's QStorage - decentralized, S3-compatible storage",
+  "author": "QStorage Sync Contributors",
+  "authorUrl": "https://quilibrium.com",
+  "isDesktopOnly": false
+}

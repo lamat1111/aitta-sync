@@ -8,7 +8,8 @@
 import { App, Modal, Notice } from 'obsidian';
 import type QStorageSyncPlugin from './main';
 import { SyncEngine } from './sync-engine';
-import type { SyncPlan, SyncResult } from './sync-types';
+import type { SyncPlan, SyncResult, ConflictResolution } from './sync-types';
+import { ConflictResolutionModal } from './conflict-modal';
 
 export class SyncPreviewModal extends Modal {
   private syncEngine: SyncEngine;
@@ -183,10 +184,22 @@ export class SyncPreviewModal extends Modal {
       return;
     }
 
-    // Check for conflicts (MSYN-06: conflicts block execution until 03-02)
+    // Check for conflicts (CONF-R03: conflicts open resolution modal)
     if (this.plan.conflicts.length > 0) {
-      new Notice('Resolve conflicts before syncing');
-      this.close();
+      // Open conflict resolution modal
+      new ConflictResolutionModal(this.app, this.plan.conflicts, async (resolutions: ConflictResolution[]) => {
+        // User has resolved conflicts, now execute with resolutions
+        await this.executeSyncWithResolutions(resolutions);
+      }).open();
+      return;
+    }
+
+    // No conflicts, proceed directly
+    await this.executeSyncWithResolutions(null);
+  }
+
+  private async executeSyncWithResolutions(resolutions: ConflictResolution[] | null) {
+    if (!this.plan || this.isExecuting) {
       return;
     }
 
@@ -202,7 +215,10 @@ export class SyncPreviewModal extends Modal {
     const counterEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-counter' });
     const fileEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-file' });
 
-    const total = this.plan.uploads.length + this.plan.downloads.length + this.plan.deletions.length;
+    // Calculate total operations
+    const normalOpsTotal = this.plan.uploads.length + this.plan.downloads.length + this.plan.deletions.length;
+    const conflictOpsTotal = resolutions ? resolutions.length : 0;
+    const total = normalOpsTotal + conflictOpsTotal;
     let done = 0;
 
     // Progress callback
@@ -213,16 +229,31 @@ export class SyncPreviewModal extends Modal {
     };
 
     try {
-      // Execute sync
-      const result: SyncResult = await this.syncEngine.executePlan(this.plan, onProgress);
+      let conflictResult: { uploaded: number; downloaded: number; conflictCopies: number; errors: Array<{ path: string; error: string }> } | null = null;
 
-      // Show summary notification (MSYN-08)
-      let summaryMessage = `Synced: ${result.uploaded} uploaded, ${result.downloaded} downloaded`;
+      // First execute conflict resolutions if any
+      if (resolutions && resolutions.length > 0) {
+        conflictResult = await this.syncEngine.executeConflictResolutions(resolutions, onProgress);
+      }
+
+      // Then execute normal plan (uploads, downloads, deletions)
+      const result: SyncResult = await this.syncEngine.executePlan(this.plan, (currentFile: string, doneCount: number) => {
+        // Offset done count by conflict operations
+        onProgress(currentFile, conflictOpsTotal + doneCount);
+      });
+
+      // Show combined summary notification
+      let summaryMessage = `Synced: ${result.uploaded + (conflictResult?.uploaded || 0)} uploaded, ${result.downloaded + (conflictResult?.downloaded || 0)} downloaded`;
       if (result.deleted > 0) {
         summaryMessage += `, ${result.deleted} deleted`;
       }
-      if (result.errors.length > 0) {
-        summaryMessage += ` (${result.errors.length} error${result.errors.length !== 1 ? 's' : ''})`;
+      if (conflictResult && conflictResult.conflictCopies > 0) {
+        summaryMessage += `, ${conflictResult.conflictCopies} conflict${conflictResult.conflictCopies !== 1 ? 's' : ''} resolved`;
+      }
+
+      const totalErrors = result.errors.length + (conflictResult?.errors.length || 0);
+      if (totalErrors > 0) {
+        summaryMessage += ` (${totalErrors} error${totalErrors !== 1 ? 's' : ''})`;
       }
 
       new Notice(summaryMessage, 5000);

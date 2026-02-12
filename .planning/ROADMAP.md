@@ -12,8 +12,8 @@ Build a reliable bidirectional sync plugin from scratch: start with plugin scaff
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Foundation & Configuration** - Plugin scaffolding and QStorage connection
-- [ ] **Phase 2: Core Sync Engine** - Bidirectional sync logic with metadata tracking
+- [x] **Phase 1: Foundation & Configuration** - Plugin scaffolding and QStorage connection
+- [x] **Phase 2: Core Sync Engine** - Bidirectional sync logic with metadata tracking
 - [ ] **Phase 3: Manual Sync UI** - Preview modal and conflict resolution workflow
 - [ ] **Phase 4: Auto-Sync & Resilience** - Automation, status indicators, and error handling
 
@@ -32,7 +32,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Plans:** 1 plan
 
 Plans:
-- [ ] 01-01-PLAN.md — Plugin scaffolding, settings panel, and QStorage Test Connection
+- [x] 01-01-PLAN.md — Plugin scaffolding, settings panel, and QStorage Test Connection
 
 ### Phase 2: Core Sync Engine
 **Goal**: Plugin can intelligently determine which files to upload, download, or mark as conflicts
@@ -49,9 +49,9 @@ Plans:
 **Plans:** 3 plans
 
 Plans:
-- [ ] 02-01-PLAN.md — Sync types, metadata persistence, and file exclusion engine
-- [ ] 02-02-PLAN.md — File transfer operations with multipart upload support
-- [ ] 02-03-PLAN.md — Sync analyzer, sync engine orchestration, and plugin wiring
+- [x] 02-01-PLAN.md — Sync types, metadata persistence, and file exclusion engine
+- [x] 02-02-PLAN.md — File transfer operations with multipart upload support
+- [x] 02-03-PLAN.md — Sync analyzer, sync engine orchestration, and plugin wiring
 
 ### Phase 3: Manual Sync UI
 **Goal**: User can manually trigger sync, preview changes, and resolve conflicts
@@ -104,7 +104,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Foundation & Configuration | 0/1 | Not started | - |
-| 2. Core Sync Engine | 0/3 | Not started | - |
+| 1. Foundation & Configuration | 1/1 | Complete | 2026-02-12 |
+| 2. Core Sync Engine | 3/3 | Complete | 2026-02-12 |
 | 3. Manual Sync UI | 0/3 | Not started | - |
 | 4. Auto-Sync & Resilience | 0/4 | Not started | - |

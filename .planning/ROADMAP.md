@@ -67,12 +67,12 @@ Plans:
   7. After sync completes, user sees summary notification: "X uploaded, Y downloaded"
   8. User can force full sync from Advanced settings (clears metadata and re-analyzes)
   9. User can migrate files when changing bucket prefix
-**Plans**: TBD
+**Plans:** 3 plans
 
 Plans:
-- [ ] 03-01: Sync preview modal and execution
-- [ ] 03-02: Conflict resolution UI
-- [ ] 03-03: Advanced operations (force sync, migration)
+- [ ] 03-01-PLAN.md — Sync preview modal with progress, ribbon icon, and settings button
+- [ ] 03-02-PLAN.md — Conflict resolution modal and sync flow integration
+- [ ] 03-03-PLAN.md — Advanced operations: force full sync and prefix migration
 
 ### Phase 4: Auto-Sync & Resilience
 **Goal**: Plugin can automatically sync on file changes with robust error handling and status visibility
@@ -100,7 +100,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4
+Phases execute in numeric order: 1 -> 2 -> 3 -> 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|

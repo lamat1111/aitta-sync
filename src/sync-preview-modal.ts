@@ -13,12 +13,14 @@ import { ConflictResolutionModal } from './conflict-modal';
 
 export class SyncPreviewModal extends Modal {
   private syncEngine: SyncEngine;
+  private plugin: QStorageSyncPlugin;
   private plan: SyncPlan | null = null;
   private isExecuting = false;
 
-  constructor(app: App, syncEngine: SyncEngine, _plugin: QStorageSyncPlugin) {
+  constructor(app: App, syncEngine: SyncEngine, plugin: QStorageSyncPlugin) {
     super(app);
     this.syncEngine = syncEngine;
+    this.plugin = plugin;
   }
 
   async onOpen() {
@@ -258,10 +260,17 @@ export class SyncPreviewModal extends Modal {
 
       new Notice(summaryMessage, 5000);
 
+      // Update status bar on successful sync
+      this.plugin.updateSyncStatus('synced');
+
       // Close modal
       this.close();
     } catch (error: any) {
       new Notice(`Sync failed: ${error.message || 'Unknown error'}`);
+
+      // Update status bar on sync error
+      this.plugin.updateSyncStatus('error', error.message || 'Sync failed');
+
       this.close();
     }
   }

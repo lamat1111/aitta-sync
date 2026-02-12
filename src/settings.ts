@@ -10,6 +10,8 @@ export interface QStorageSyncSettings {
   bucketPrefix: string;
   excludePatterns: string;  // One pattern per line
   previousBucketPrefix: string;  // Tracks old prefix for migration
+  autoSyncEnabled: boolean;
+  autoSyncPaused: boolean;
 }
 
 export const DEFAULT_SETTINGS: QStorageSyncSettings = {
@@ -19,6 +21,8 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   bucketPrefix: '',
   excludePatterns: '',
   previousBucketPrefix: '',
+  autoSyncEnabled: false,
+  autoSyncPaused: false,
 };
 
 export class QStorageSyncSettingTab extends PluginSettingTab {
@@ -251,6 +255,62 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           }
         });
       });
+
+    // Auto-Sync section (only show if credentials configured)
+    if (this.plugin.settings.accessKeyId && this.plugin.settings.secretAccessKey && this.plugin.settings.bucketName) {
+      containerEl.createDiv({ cls: 'setting-item-separator' });
+      containerEl.createEl('h3', { text: 'Auto-Sync' });
+
+      // Auto-Sync toggle
+      new Setting(containerEl)
+        .setName('Enable Auto-Sync')
+        .setDesc('Automatically sync when files are created, modified, deleted, or renamed. Disabled by default.')
+        .addToggle((toggle) =>
+          toggle
+            .setValue(this.plugin.settings.autoSyncEnabled)
+            .onChange(async (value) => {
+              this.plugin.settings.autoSyncEnabled = value;
+              await this.plugin.saveSettings();
+              if (value) {
+                this.plugin.autoSyncManager?.enable();
+                if (this.plugin.settings.autoSyncPaused) {
+                  this.plugin.autoSyncManager?.pause();
+                }
+              } else {
+                this.plugin.autoSyncManager?.disable();
+                this.plugin.settings.autoSyncPaused = false;
+                await this.plugin.saveSettings();
+              }
+              // Refresh to show/hide pause button
+              this.display();
+            })
+        );
+
+      // Pause/Resume button (only show if auto-sync is enabled)
+      if (this.plugin.settings.autoSyncEnabled) {
+        const isPaused = this.plugin.autoSyncManager?.isPaused() ?? this.plugin.settings.autoSyncPaused;
+
+        new Setting(containerEl)
+          .setName(isPaused ? 'Resume Auto-Sync' : 'Pause Auto-Sync')
+          .setDesc(isPaused ? 'Resume automatic syncing on file changes. Manual Sync Now still works while paused.' : 'Temporarily stop automatic syncing. You can still use Sync Now manually.')
+          .addButton((button) =>
+            button
+              .setButtonText(isPaused ? 'Resume' : 'Pause')
+              .onClick(async () => {
+                if (isPaused) {
+                  this.plugin.autoSyncManager?.resume();
+                  this.plugin.settings.autoSyncPaused = false;
+                } else {
+                  this.plugin.autoSyncManager?.pause();
+                  this.plugin.settings.autoSyncPaused = true;
+                }
+                await this.plugin.saveSettings();
+                // Refresh display
+                this.display();
+              })
+          );
+      }
+    }
 
     // Advanced section (only show if sync engine initialized)
     if (this.plugin.syncEngine) {

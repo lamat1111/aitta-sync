@@ -2,7 +2,7 @@
 
 > Decentralized, privacy-first vault synchronization using Quilibrium's QStorage
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Obsidian Plugin](https://img.shields.io/badge/Obsidian-Plugin-7c3aed)](https://obsidian.md)
 [![Version](https://img.shields.io/badge/version-1.0.0-blue)](https://github.com/yourusername/obsidian-qstorage-sync/releases)
 [![Powered by Quilibrium](https://img.shields.io/badge/Powered%20by-Quilibrium-6B46C1)](https://quilibrium.com)
@@ -105,9 +105,9 @@ Once approved, you'll be able to install directly from Obsidian's Community plug
 
 ## 📖 Documentation
 
-- **[User Guide](.agents/docs/user-guide.md)** - Complete feature documentation and workflows
-- **[Installation Workflow](.agents/docs/obsidian-plugin-installation-workflow.md)** - Detailed installation and distribution guide
-- **[Project Structure](.agents/docs/why-dist-folder.md)** - Understanding the build setup
+- **[Quick Start Guide](docs/quick-start.md)** - Get syncing in 5 minutes
+- **[User Guide](docs/user-guide.md)** - Complete feature documentation and workflows
+- **[Installation & Distribution](docs/installation.md)** - Detailed installation and distribution guide
 - **[Product Requirements](prd-obsidian-qstorage-sync.md)** - Full PRD with technical specifications
 
 ---
@@ -304,7 +304,7 @@ obsidian-qstorage-sync/
 │   ├── manifest.json # Plugin metadata
 │   └── styles.css    # CSS styles
 ├── tests/            # Test scripts
-├── .agents/          # Documentation
+├── docs/             # Documentation
 └── package.json
 ```
 
@@ -362,7 +362,7 @@ See [tests/README.md](tests/README.md) for details.
 - Try "Force Full Sync"
 - Check timestamps (system clock synchronized?)
 
-See [User Guide - Troubleshooting](.agents/docs/user-guide.md#troubleshooting) for more solutions.
+See [User Guide - Troubleshooting](docs/user-guide.md#troubleshooting) for more solutions.
 
 ---
 
@@ -452,12 +452,6 @@ Contributions are welcome! Please read our contributing guidelines before submit
 
 ---
 
-## 📄 License
-
-MIT License - see [LICENSE](LICENSE) file for details.
-
----
-
 ## 🌐 About Quilibrium & QStorage
 
 ### The Quilibrium Network
@@ -517,10 +511,10 @@ MIT License - see [LICENSE](LICENSE) file for details.
 ## 📞 Support
 
 ### Plugin Support
-- **Quick Start**: See [Quick Start Guide](.agents/docs/quick-start.md)
-- **Full Documentation**: [Complete User Guide](.agents/docs/user-guide.md)
+- **Quick Start**: See [Quick Start Guide](docs/quick-start.md)
+- **Full Documentation**: [Complete User Guide](docs/user-guide.md)
 - **Bug Reports**: [GitHub Issues](https://github.com/yourusername/obsidian-qstorage-sync/issues)
-- **Installation Help**: [Installation Workflow](.agents/docs/obsidian-plugin-installation-workflow.md)
+- **Installation Help**: [Installation & Distribution](docs/installation.md)
 
 ### QStorage & Quilibrium Support
 - **QStorage Console**: https://console.quilibrium.com
@@ -540,6 +534,10 @@ If you find this plugin useful, please consider:
 
 ---
 
-**Built with ❤️ for the Obsidian and Quilibrium communities**
+## 📄 License
 
-_Last updated: 2026-02-12_
+AGPL-3.0 License - see [LICENSE](LICENSE) file for details.
+
+---
+
+**Built with 🔥 for the Obsidian and Quilibrium communities**

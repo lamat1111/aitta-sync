@@ -32,6 +32,11 @@ Thumbs.db
 # Plugin development
 data.json
 
+# Local install scripts
+install-local.ps1
+install-local.sh
+
 # Custom
 .agents
 .claude
+Dockerfile

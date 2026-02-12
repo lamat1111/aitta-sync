@@ -2,7 +2,7 @@
 
 ## What This Is
 
-An Obsidian plugin that backs up and syncs vault data using Quilibrium's QStorage — an S3-compatible decentralized object storage service. It enables smart bidirectional sync across devices with privacy-first, censorship-resistant storage. Unlike traditional cloud sync, it leverages QStorage's protocol-level encryption and decentralized architecture for true data sovereignty.
+An Obsidian plugin that syncs vault data bidirectionally using Quilibrium's QStorage — an S3-compatible decentralized object storage service. Features smart mtime-based sync with conflict resolution, auto-sync with debouncing, file exclusion patterns, multipart upload for large files, and comprehensive error handling with retry logic.
 
 ## Core Value
 
@@ -12,41 +12,35 @@ Users can reliably sync their Obsidian vault across devices using QStorage, with
 
 ### Validated
 
-<!-- Shipped and confirmed valuable. -->
-
-(None yet — ship to validate)
+- ✓ Configure QStorage credentials (Access Key, Secret Key, Bucket) with test connection — v1.0
+- ✓ Smart bidirectional sync — compare local vs remote mtimes, newer wins — v1.0
+- ✓ Manual "Sync Now" with preview modal showing uploads, downloads, conflicts — v1.0
+- ✓ Conflict detection and resolution (Keep Local / Keep Remote / Keep Newer / Keep Both) — v1.0
+- ✓ "Keep Both" creates conflict copy with full timestamp: `filename-conflict-YYYY-MM-DDTHH-MM-SS.ext` — v1.0
+- ✓ Optional auto-sync on file change with debouncing (3s inactivity, trigger within 5s) — v1.0
+- ✓ Pause/resume auto-sync with persistent state — v1.0
+- ✓ File exclusion patterns (glob) with sensible defaults — v1.0
+- ✓ Sync metadata tracking (sync-state.json) with QStorage backup — v1.0
+- ✓ Sync state file excluded programmatically (not as user-visible pattern) — v1.0
+- ✓ Status bar indicator (Synced / Syncing / Paused / Error / Not configured) — v1.0
+- ✓ Error handling with retry (3 attempts, exponential backoff) and isolated file errors — v1.0
+- ✓ Force Full Sync to re-analyze all files — v1.0
+- ✓ Bucket prefix support with migration tool — v1.0
+- ✓ Multipart upload for files >= 50MB — v1.0
+- ✓ Store file mtime in S3 object metadata (`x-amz-meta-mtime`) — v1.0
+- ✓ Desktop (Windows, macOS, Linux) and mobile (iOS, Android) compatibility — v1.0
 
 ### Active
 
-<!-- Current scope. Building toward these. -->
-
-- [ ] Configure QStorage credentials (Access Key, Secret Key, Bucket) with test connection
-- [ ] Smart bidirectional sync — compare local vs remote mtimes, newer wins
-- [ ] Manual "Sync Now" with preview modal showing uploads, downloads, conflicts
-- [ ] Conflict detection and resolution (Keep Local / Keep Remote / Keep Newer / Keep Both)
-- [ ] "Keep Both" creates conflict copy with full timestamp: `filename-conflict-YYYY-MM-DDTHH-MM-SS.ext`
-- [ ] Optional auto-sync on file change with debouncing (3s inactivity, trigger within 5s)
-- [ ] Pause/resume auto-sync with persistent state
-- [ ] File exclusion patterns (glob) with sensible defaults
-- [ ] Sync metadata tracking (sync-state.json) with QStorage backup
-- [ ] Sync state file excluded programmatically (not as user-visible pattern)
-- [ ] Status bar indicator (Synced / Syncing / Paused / Error / Not configured)
-- [ ] Error handling with retry (3 attempts, exponential backoff) and isolated file errors
-- [ ] Force Full Sync to re-analyze all files
-- [ ] Bucket prefix support with migration tool
-- [ ] Multipart upload for files >= 50MB
-- [ ] Store file mtime in S3 object metadata (`x-amz-meta-mtime`)
-- [ ] Desktop (Windows, macOS, Linux) and mobile (iOS, Android) compatibility
+(None — define with `/gsd:new-milestone`)
 
 ### Out of Scope
-
-<!-- Explicit boundaries. Includes reasoning to prevent re-adding. -->
 
 - Smart merge conflict resolution for markdown — too complex for MVP, user resolves manually
 - Client-side end-to-end encryption — rely on QStorage protocol encryption
 - Multi-vault support — single vault per plugin instance
-- Object versioning / version history — defer to Phase 2
-- Bandwidth optimization (delta sync, compression) — defer to Phase 2
+- Object versioning / version history — potential v2 feature
+- Bandwidth optimization (delta sync, compression) — potential v2 feature
 - Mobile-specific optimizations — test on mobile but don't optimize yet
 - Sync scheduling (hourly, daily) — only auto-sync on change or manual
 - Soft delete / trash for remote deletions — deletions are immediate
@@ -58,11 +52,10 @@ Users can reliably sync their Obsidian vault across devices using QStorage, with
 
 ## Context
 
-- **QStorage** is S3-compatible with AWS Signature V4 auth. Endpoint: `https://qstorage.quilibrium.com`, region: `q-world-1`, requires `forcePathStyle: true`.
-- **API testing complete** (2026-02-12): Custom metadata (`x-amz-meta-mtime`) works, HeadObject works, multipart upload works with 5MB parts, no rate limiting detected at 4.5 req/s, path-style URLs required.
-- **Obsidian plugin ecosystem**: Uses TypeScript, esbuild bundler, Obsidian API (`Plugin`, `Setting`, `Modal`, `Notice`, vault event listeners, `saveData`/`loadData`).
-- **AWS SDK**: Using `@aws-sdk/client-s3` v3 for all S3 operations.
-- Existing API test scripts in workspace confirm QStorage compatibility — not plugin code.
+Shipped v1.0 with 3,913 LOC TypeScript across 47 files.
+Tech stack: TypeScript, esbuild, @aws-sdk/client-s3 v3, Obsidian API.
+QStorage endpoint: `https://qstorage.quilibrium.com`, region: `q-world-1`, `forcePathStyle: true`.
+All 87 detailed requirements satisfied. Audit passed with 8/8 E2E user flows verified.
 
 ## Constraints
 
@@ -75,22 +68,29 @@ Users can reliably sync their Obsidian vault across devices using QStorage, with
 
 ## Key Decisions
 
-<!-- Decisions that constrain future work. Add throughout project lifecycle. -->
-
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| Smart bidirectional sync (no manual direction) | Simpler UX, newer file always wins | — Pending |
-| esbuild bundler | Standard Obsidian plugin toolchain, fast builds | — Pending |
-| @aws-sdk/client-s3 v3 | Official SDK, works in browser + Node.js, S3-compatible | — Pending |
+| Smart bidirectional sync (no manual direction) | Simpler UX, newer file always wins | ✓ Good |
+| esbuild bundler | Standard Obsidian plugin toolchain, fast builds | ✓ Good |
+| @aws-sdk/client-s3 v3 | Official SDK, works in browser + Node.js, S3-compatible | ✓ Good |
 | `forcePathStyle: true` | Required by QStorage (confirmed via API testing) | ✓ Good |
 | `x-amz-meta-mtime` for timestamps | Confirmed working via API testing | ✓ Good |
 | 5MB multipart upload parts | AWS default, confirmed working via API testing | ✓ Good |
 | No rate limiting mitigation | No rate limiting detected at 4.5 req/s | ✓ Good |
-| Conflict copy uses full timestamp | Handles multiple conflicts per day: `file-conflict-YYYY-MM-DDTHH-MM-SS.ext` | — Pending |
-| Sync state excluded programmatically | Not a user-visible exclusion pattern, handled in code | — Pending |
-| Auto-sync disabled by default | Safety — user must opt in | — Pending |
-| No file size limits | Even on mobile, no enforcement for Phase 1 | — Pending |
-| Deletions are immediate | Files in .trash treated as deleted, remote copies removed | — Pending |
+| Conflict copy uses full timestamp | Handles multiple conflicts per day | ✓ Good |
+| Sync state excluded programmatically | Not a user-visible exclusion pattern, handled in code | ✓ Good |
+| Auto-sync disabled by default | Safety — user must opt in | ✓ Good |
+| Deletions are immediate | Files in .trash treated as deleted, remote copies removed | ✓ Good |
+| Lightweight glob matcher over micromatch | Avoid bundle bloat, custom implementation sufficient | ✓ Good |
+| Three-way comparison for conflict detection | Local vs remote vs metadata — accurate conflict identification | ✓ Good |
+| Re-upload on remote deletion | Safety first, avoid silent data loss in v1 | ✓ Good |
+| 1-second mtime tolerance | Handles filesystem rounding differences | ✓ Good |
+| Two-click confirmation for Force Full Sync | Balances safety with UX | ✓ Good |
+| Migration does NOT delete old prefix | Safer to let users verify and delete manually | ✓ Good |
+| Exponential backoff (1s, 2s, 4s) | Industry standard for transient error handling | ✓ Good |
+| Per-file error isolation | One failed file doesn't block entire sync | ✓ Good |
+| 3s debounce / 5s max wait for auto-sync | Balances responsiveness with efficiency | ✓ Good |
+| Auto-pause on conflict during auto-sync | Prevents silent overwrites | ✓ Good |
 
 ---
-*Last updated: 2026-02-12 after initialization*
+*Last updated: 2026-02-12 after v1.0 milestone*

@@ -129,3 +129,66 @@
   padding-top: 1em;
   border-top: 1px solid var(--background-modifier-border);
 }
+
+/* Conflict Resolution Modal Styles */
+.qstorage-conflict-modal {
+  padding: 1em;
+}
+
+.qstorage-conflict-description {
+  color: var(--text-muted);
+  margin: 1em 0;
+}
+
+.qstorage-conflict-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  padding: 1em;
+  margin-bottom: 1em;
+  background: var(--background-secondary);
+}
+
+.qstorage-conflict-path {
+  font-family: var(--font-monospace);
+  font-weight: bold;
+  font-size: 0.95em;
+  margin-bottom: 0.75em;
+  color: var(--text-normal);
+}
+
+.qstorage-conflict-dates {
+  margin-bottom: 0.75em;
+  padding: 0.5em;
+  background: var(--background-primary);
+  border-radius: 4px;
+}
+
+.qstorage-conflict-dates > div {
+  font-size: 0.9em;
+  padding: 0.25em 0;
+}
+
+.qstorage-conflict-newer {
+  color: var(--text-accent);
+  font-weight: 500;
+}
+
+.qstorage-conflict-options {
+  margin-top: 0.5em;
+}
+
+.qstorage-conflict-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  font-size: 0.9em;
+}
+
+.qstorage-conflict-options select {
+  flex: 1;
+  padding: 0.4em;
+  border-radius: 4px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+}

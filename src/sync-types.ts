@@ -74,6 +74,25 @@ export interface ExclusionConfig {
 }
 
 /**
+ * ConflictResolutionChoice - user's choice for resolving a conflict
+ *
+ * Options for handling files that changed both locally and remotely.
+ */
+export type ConflictResolutionChoice = 'keep_local' | 'keep_remote' | 'keep_newer' | 'keep_both';
+
+/**
+ * ConflictResolution - resolution decision for a single conflict
+ *
+ * Records user's choice for how to resolve a specific file conflict.
+ */
+export interface ConflictResolution {
+  path: string;
+  choice: ConflictResolutionChoice;
+  localMtime: number;
+  remoteMtime: number;
+}
+
+/**
  * SyncResult - result of sync execution
  *
  * Summary of operations performed during sync.

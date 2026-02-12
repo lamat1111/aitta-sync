@@ -29,10 +29,10 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. User can click "Test Connection" and see specific success/failure messages
   4. Credentials persist across Obsidian restarts
   5. Settings show QStorage endpoint/region info and links to documentation
-**Plans**: TBD
+**Plans:** 1 plan
 
 Plans:
-- [ ] 01-01: Plugin scaffolding and settings panel
+- [ ] 01-01-PLAN.md — Plugin scaffolding, settings panel, and QStorage Test Connection
 
 ### Phase 2: Core Sync Engine
 **Goal**: Plugin can intelligently determine which files to upload, download, or mark as conflicts

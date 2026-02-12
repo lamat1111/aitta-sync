@@ -1,0 +1,242 @@
+/**
+ * Sync Preview Modal
+ *
+ * Shows sync analysis preview with expandable file lists,
+ * executes sync with progress tracking, and displays summary notification.
+ */
+
+import { App, Modal, Notice } from 'obsidian';
+import type QStorageSyncPlugin from './main';
+import { SyncEngine } from './sync-engine';
+import type { SyncPlan, SyncResult } from './sync-types';
+
+export class SyncPreviewModal extends Modal {
+  private syncEngine: SyncEngine;
+  private plan: SyncPlan | null = null;
+  private isExecuting = false;
+
+  constructor(app: App, syncEngine: SyncEngine, _plugin: QStorageSyncPlugin) {
+    super(app);
+    this.syncEngine = syncEngine;
+  }
+
+  async onOpen() {
+    const { contentEl } = this;
+
+    contentEl.empty();
+    contentEl.addClass('qstorage-sync-preview');
+
+    // Show loading state
+    contentEl.createEl('h2', { text: 'Sync Preview' });
+    const loadingEl = contentEl.createDiv({ cls: 'qstorage-sync-loading', text: 'Analyzing...' });
+
+    try {
+      // Analyze sync state
+      this.plan = await this.syncEngine.analyze();
+
+      // Remove loading indicator
+      loadingEl.remove();
+
+      // Render preview
+      this.renderPreview(contentEl, this.plan);
+    } catch (error: any) {
+      loadingEl.remove();
+      contentEl.createDiv({
+        cls: 'qstorage-sync-error',
+        text: `Analysis failed: ${error.message || 'Unknown error'}`,
+      });
+
+      // Show error notice
+      new Notice(`Sync analysis failed: ${error.message || 'Unknown error'}`);
+
+      // Add close button
+      const buttonContainer = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+      buttonContainer.createEl('button', { text: 'Close' }).addEventListener('click', () => {
+        this.close();
+      });
+    }
+  }
+
+  private renderPreview(containerEl: HTMLElement, plan: SyncPlan) {
+    // Calculate total changes
+    const totalChanges = plan.uploads.length + plan.downloads.length + plan.deletions.length;
+
+    // Check if nothing to sync
+    if (totalChanges === 0 && plan.conflicts.length === 0) {
+      containerEl.createDiv({
+        cls: 'qstorage-sync-summary',
+        text: 'Everything is up to date',
+      });
+
+      // Only show Close button
+      const buttonContainer = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
+      buttonContainer.createEl('button', { text: 'Close' }).addEventListener('click', () => {
+        this.close();
+      });
+
+      return;
+    }
+
+    // Summary line (MSYN-05)
+    const summaryText = [
+      plan.uploads.length > 0 ? `${plan.uploads.length} upload${plan.uploads.length !== 1 ? 's' : ''}` : '',
+      plan.downloads.length > 0 ? `${plan.downloads.length} download${plan.downloads.length !== 1 ? 's' : ''}` : '',
+      plan.conflicts.length > 0 ? `${plan.conflicts.length} conflict${plan.conflicts.length !== 1 ? 's' : ''}` : '',
+    ]
+      .filter(s => s !== '')
+      .join(', ');
+
+    containerEl.createDiv({
+      cls: 'qstorage-sync-summary',
+      text: summaryText,
+    });
+
+    // Expandable sections
+    if (plan.uploads.length > 0) {
+      this.renderSection(containerEl, 'Uploads', plan.uploads.length, plan.uploads.map(a => ({
+        path: a.path,
+        reason: a.reason,
+      })), false);
+    }
+
+    if (plan.downloads.length > 0) {
+      this.renderSection(containerEl, 'Downloads', plan.downloads.length, plan.downloads.map(a => ({
+        path: a.path,
+        reason: a.reason,
+      })), false);
+    }
+
+    if (plan.conflicts.length > 0) {
+      this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, plan.conflicts.map(a => ({
+        path: a.path,
+        reason: a.reason,
+      })), false, true);
+    }
+
+    if (plan.deletions.length > 0) {
+      this.renderSection(containerEl, 'Deletions', plan.deletions.length, plan.deletions.map(a => ({
+        path: a.path,
+        reason: a.reason,
+      })), false);
+    }
+
+    if (plan.excludedCount > 0) {
+      this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
+    }
+
+    if (plan.unchanged.length > 0) {
+      this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, plan.unchanged.map(a => ({
+        path: a.path,
+        reason: a.reason,
+      })), true);
+    }
+
+    // Buttons
+    const buttonContainer = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
+
+    const cancelButton = buttonContainer.createEl('button', { text: 'Cancel' });
+    cancelButton.addEventListener('click', () => {
+      this.close();
+    });
+
+    const proceedButton = buttonContainer.createEl('button', { text: 'Proceed' });
+    proceedButton.addClass('mod-cta');
+    proceedButton.addEventListener('click', () => {
+      this.executeSyncPlan();
+    });
+  }
+
+  private renderSection(
+    containerEl: HTMLElement,
+    title: string,
+    count: number,
+    files: Array<{ path: string; reason: string }>,
+    collapsedByDefault: boolean,
+    isConflict = false
+  ) {
+    const details = containerEl.createEl('details', { cls: 'qstorage-sync-section' });
+    if (!collapsedByDefault) {
+      details.setAttribute('open', '');
+    }
+
+    if (isConflict) {
+      details.addClass('qstorage-sync-section-conflict');
+    }
+
+    details.createEl('summary', {
+      text: `${title} (${count})`,
+    });
+
+    if (files.length > 0) {
+      const fileList = details.createDiv({ cls: 'qstorage-sync-file-list' });
+
+      for (const file of files) {
+        const fileItem = fileList.createDiv({ cls: 'qstorage-sync-file-item' });
+        fileItem.createDiv({ cls: 'qstorage-sync-file-path', text: file.path });
+        fileItem.createDiv({ cls: 'qstorage-sync-file-reason', text: file.reason });
+      }
+    }
+  }
+
+  private async executeSyncPlan() {
+    if (!this.plan || this.isExecuting) {
+      return;
+    }
+
+    // Check for conflicts (MSYN-06: conflicts block execution until 03-02)
+    if (this.plan.conflicts.length > 0) {
+      new Notice('Resolve conflicts before syncing');
+      this.close();
+      return;
+    }
+
+    this.isExecuting = true;
+
+    const { contentEl } = this;
+    contentEl.empty();
+
+    // Show progress UI
+    contentEl.createEl('h2', { text: 'Syncing...' });
+
+    const progressContainer = contentEl.createDiv({ cls: 'qstorage-sync-progress' });
+    const counterEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-counter' });
+    const fileEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-file' });
+
+    const total = this.plan.uploads.length + this.plan.downloads.length + this.plan.deletions.length;
+    let done = 0;
+
+    // Progress callback
+    const onProgress = (currentFile: string, doneCount: number) => {
+      done = doneCount;
+      counterEl.setText(`${done} / ${total}`);
+      fileEl.setText(currentFile);
+    };
+
+    try {
+      // Execute sync
+      const result: SyncResult = await this.syncEngine.executePlan(this.plan, onProgress);
+
+      // Show summary notification (MSYN-08)
+      let summaryMessage = `Synced: ${result.uploaded} uploaded, ${result.downloaded} downloaded`;
+      if (result.deleted > 0) {
+        summaryMessage += `, ${result.deleted} deleted`;
+      }
+      if (result.errors.length > 0) {
+        summaryMessage += ` (${result.errors.length} error${result.errors.length !== 1 ? 's' : ''})`;
+      }
+
+      new Notice(summaryMessage, 5000);
+
+      // Close modal
+      this.close();
+    } catch (error: any) {
+      new Notice(`Sync failed: ${error.message || 'Unknown error'}`);
+      this.close();
+    }
+  }
+
+  onClose() {
+    const { contentEl } = this;
+    contentEl.empty();
+  }
+}

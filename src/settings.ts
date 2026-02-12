@@ -237,5 +237,65 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           }
         });
       });
+
+    // Advanced section (only show if sync engine initialized)
+    if (this.plugin.syncEngine) {
+      containerEl.createDiv({ cls: 'setting-item-separator' });
+      containerEl.createEl('h3', { text: 'Advanced' });
+
+      // Force Full Sync (ADVN-01)
+      const forceFullSyncSetting = new Setting(containerEl)
+        .setName('Force Full Sync')
+        .setDesc('Clears sync metadata and re-analyzes all files. Use if sync state becomes corrupted.');
+
+      let confirmationTimeout: number | null = null;
+      let isAwaitingConfirmation = false;
+
+      forceFullSyncSetting.addButton((button) =>
+        button
+          .setButtonText('Force Full Sync')
+          .setWarning()
+          .onClick(async () => {
+            if (!isAwaitingConfirmation) {
+              // First click: show confirmation prompt (ADVN-03)
+              isAwaitingConfirmation = true;
+              button.setButtonText('Click again to confirm');
+
+              // Reset after 3 seconds
+              confirmationTimeout = window.setTimeout(() => {
+                isAwaitingConfirmation = false;
+                button.setButtonText('Force Full Sync');
+                confirmationTimeout = null;
+              }, 3000);
+            } else {
+              // Second click within 3 seconds: execute
+              if (confirmationTimeout !== null) {
+                window.clearTimeout(confirmationTimeout);
+                confirmationTimeout = null;
+              }
+
+              isAwaitingConfirmation = false;
+              button.setButtonText('Clearing...');
+              button.setDisabled(true);
+
+              try {
+                await this.plugin.syncEngine!.forceFullSync();
+                new Notice('Sync metadata cleared. Starting fresh analysis...');
+
+                // Reset button
+                button.setButtonText('Force Full Sync');
+                button.setDisabled(false);
+
+                // Trigger normal sync preview (ADVN-04)
+                this.plugin.triggerSync();
+              } catch (error: any) {
+                new Notice(`Failed to clear sync metadata: ${error.message || 'Unknown error'}`);
+                button.setButtonText('Force Full Sync');
+                button.setDisabled(false);
+              }
+            }
+          })
+      );
+    }
   }
 }

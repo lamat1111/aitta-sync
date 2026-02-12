@@ -46,12 +46,12 @@ Plans:
   5. Plugin stores and retrieves mtime in S3 object metadata
   6. Sync metadata persists locally and backs up to QStorage
   7. Excluded files (workspace.json, .trash/, custom patterns) never sync
-**Plans**: TBD
+**Plans:** 3 plans
 
 Plans:
-- [ ] 02-01: Sync analysis logic and metadata tracking
-- [ ] 02-02: File upload/download with multipart support
-- [ ] 02-03: File exclusion patterns
+- [ ] 02-01-PLAN.md — Sync types, metadata persistence, and file exclusion engine
+- [ ] 02-02-PLAN.md — File transfer operations with multipart upload support
+- [ ] 02-03-PLAN.md — Sync analyzer, sync engine orchestration, and plugin wiring
 
 ### Phase 3: Manual Sync UI
 **Goal**: User can manually trigger sync, preview changes, and resolve conflicts

@@ -104,3 +104,8 @@ export interface SyncResult {
   conflicts: number;
   errors: Array<{ path: string; error: string }>;
 }
+
+/**
+ * SyncStatus - represents the current sync state for status bar display
+ */
+export type SyncStatus = 'synced' | 'syncing' | 'paused' | 'error' | 'not-configured';

@@ -17,7 +17,7 @@ import { FileTransferManager } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer } from './sync-analyzer';
-import type { SyncPlan, SyncResult } from './sync-types';
+import type { SyncPlan, SyncResult, ConflictResolution } from './sync-types';
 
 /**
  * SyncEngine - Orchestrates full sync workflow
@@ -274,6 +274,54 @@ export class SyncEngine {
     await this.metadataManager.clearState();
     // After clearing, the next analyze() call will treat all files as new
     // (no metadata = compare mtimes directly)
+  }
+
+  /**
+   * Migrate files from old bucket prefix to new prefix
+   *
+   * Copies all objects from oldPrefix to newPrefix using S3 CopyObject.
+   * Does not delete old prefix files (user can do that manually).
+   *
+   * @param oldPrefix - Old bucket prefix
+   * @param newPrefix - New bucket prefix
+   * @param onProgress - Optional callback for progress updates
+   * @returns Number of files copied
+   */
+  async migratePrefix(
+    oldPrefix: string,
+    newPrefix: string,
+    onProgress?: (current: string, done: number, total: number) => void
+  ): Promise<number> {
+    if (!this.transferManager) {
+      throw new Error('SyncEngine not initialized');
+    }
+
+    // List all files under old prefix
+    const files = await this.transferManager.listRemoteFilesRaw(oldPrefix);
+    const total = files.length;
+    let done = 0;
+
+    // Create copy tasks
+    const copyTasks = files.map(file => async () => {
+      // Extract relative path (strip old prefix)
+      const relativePath = file.key.slice(oldPrefix.length);
+
+      // Construct new key (new prefix + relative path)
+      const newKey = `${newPrefix}${relativePath}`;
+
+      onProgress?.(relativePath, done, total);
+
+      // Copy object
+      await this.transferManager!.copyObject(file.key, newKey);
+
+      done++;
+      onProgress?.(relativePath, done, total);
+    });
+
+    // Execute with concurrency limit
+    await this.transferManager.executeWithConcurrency(copyTasks, 3);
+
+    return total;
   }
 
   /**

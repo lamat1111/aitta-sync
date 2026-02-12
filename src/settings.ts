@@ -9,6 +9,7 @@ export interface QStorageSyncSettings {
   bucketName: string;
   bucketPrefix: string;
   excludePatterns: string;  // One pattern per line
+  previousBucketPrefix: string;  // Tracks old prefix for migration
 }
 
 export const DEFAULT_SETTINGS: QStorageSyncSettings = {
@@ -17,6 +18,7 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   bucketName: '',
   bucketPrefix: '',
   excludePatterns: '',
+  previousBucketPrefix: '',
 };
 
 export class QStorageSyncSettingTab extends PluginSettingTab {
@@ -116,8 +118,20 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .setPlaceholder('vault-name/')
           .setValue(this.plugin.settings.bucketPrefix)
           .onChange(async (value) => {
+            // Track old prefix for migration
+            const currentPrefix = this.plugin.settings.bucketPrefix;
+            if (currentPrefix !== '' && currentPrefix !== value) {
+              this.plugin.settings.previousBucketPrefix = currentPrefix;
+            }
+
             this.plugin.settings.bucketPrefix = value;
             await this.plugin.saveSettings();
+
+            // Reinitialize sync engine with new prefix
+            await this.plugin.reinitializeSyncEngine();
+
+            // Refresh settings display to show migration button if needed
+            this.display();
           })
       );
 
@@ -296,6 +310,54 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
             }
           })
       );
+
+      // Migration button (ADVN-05) - only show if prefix changed
+      if (
+        this.plugin.settings.previousBucketPrefix !== '' &&
+        this.plugin.settings.previousBucketPrefix !== this.plugin.settings.bucketPrefix
+      ) {
+        const migrateSetting = new Setting(containerEl)
+          .setName('Migrate Files from Old Prefix')
+          .setDesc(`Migrate files from "${this.plugin.settings.previousBucketPrefix}" to "${this.plugin.settings.bucketPrefix}". This copies all files to the new prefix location.`);
+
+        migrateSetting.addButton((button) =>
+          button
+            .setButtonText('Migrate Files from Old Prefix')
+            .setCta()
+            .onClick(async () => {
+              button.setDisabled(true);
+              button.setButtonText('Migrating...');
+
+              try {
+                const oldPrefix = this.plugin.settings.previousBucketPrefix;
+                const newPrefix = this.plugin.settings.bucketPrefix;
+
+                // Migrate with progress updates
+                const fileCount = await this.plugin.syncEngine!.migratePrefix(
+                  oldPrefix,
+                  newPrefix,
+                  (_current: string, done: number, total: number) => {
+                    button.setButtonText(`Migrating... (${done} / ${total})`);
+                  }
+                );
+
+                // Success - clear previous prefix and save
+                this.plugin.settings.previousBucketPrefix = '';
+                await this.plugin.saveSettings();
+
+                // Show success notification (ADVN-07)
+                new Notice(`Migration complete: ${fileCount} files copied`);
+
+                // Re-render settings to hide migration button
+                this.display();
+              } catch (error: any) {
+                new Notice(`Migration failed: ${error.message || 'Unknown error'}`);
+                button.setButtonText('Migrate Files from Old Prefix');
+                button.setDisabled(false);
+              }
+            })
+        );
+      }
     }
   }
 }

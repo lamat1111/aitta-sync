@@ -1,0 +1,7 @@
+Encryption Test File
+Created: 2026-02-12T17:24:27.890Z
+Random data: 9415e139b7ed1cf66bf73d9a4307f24c857658e70f217be2f1eb90472172447a
+
+This file tests QStorage's encryption behavior.
+If you can read this after uploading to QStorage,
+encryption is transparent to authenticated clients.

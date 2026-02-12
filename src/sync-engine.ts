@@ -128,6 +128,10 @@ export class SyncEngine {
       throw new Error('SyncEngine not initialized');
     }
 
+    // Capture non-null references for use in closures
+    const transferManager = this.transferManager;
+    const metadataManager = this.metadataManager;
+
     const result: SyncResult = {
       uploaded: 0,
       downloaded: 0,
@@ -149,11 +153,12 @@ export class SyncEngine {
 
         // Get local mtime
         const stat = await this.plugin.app.vault.adapter.stat(action.path);
-        const localMtime = stat?.mtime ?? Date.now();
+        if (!stat) throw new Error(`File not found: ${action.path}`);
+        const localMtime = stat.mtime ?? Date.now();
 
         // Upload file (with retry)
         await withRetry(
-          () => this.transferManager!.upload(action.path, content, localMtime),
+          () => transferManager.upload(action.path, content, localMtime),
           {
             maxRetries: 3,
             baseDelay: 1000,
@@ -164,7 +169,7 @@ export class SyncEngine {
         );
 
         // Update metadata
-        this.metadataManager!.updateFileMetadata(action.path, {
+        metadataManager.updateFileMetadata(action.path, {
           localMtime,
           remoteMtime: localMtime,
           syncedAt: Date.now(),
@@ -194,7 +199,7 @@ export class SyncEngine {
 
         // Download file (with retry)
         const { content, remoteMtime } = await withRetry(
-          () => this.transferManager!.downloadFile(action.path),
+          () => transferManager.downloadFile(action.path),
           {
             maxRetries: 3,
             baseDelay: 1000,
@@ -219,7 +224,7 @@ export class SyncEngine {
         await this.plugin.app.vault.adapter.writeBinary(action.path, content);
 
         // Update metadata
-        this.metadataManager!.updateFileMetadata(action.path, {
+        metadataManager.updateFileMetadata(action.path, {
           localMtime: remoteMtime,
           remoteMtime,
           syncedAt: Date.now(),
@@ -240,7 +245,7 @@ export class SyncEngine {
       }
     });
 
-    await this.transferManager.executeWithConcurrency(downloadTasks, 3);
+    await transferManager.executeWithConcurrency(downloadTasks, 3);
 
     // Execute deletions (sequential - deletions are fast)
     for (const action of plan.deletions) {
@@ -249,7 +254,7 @@ export class SyncEngine {
 
         // Delete from remote (with retry)
         await withRetry(
-          () => this.transferManager.deleteRemote(action.path),
+          () => transferManager.deleteRemote(action.path),
           {
             maxRetries: 3,
             baseDelay: 1000,
@@ -260,7 +265,7 @@ export class SyncEngine {
         );
 
         // Remove from metadata
-        this.metadataManager.removeFileMetadata(action.path);
+        metadataManager.removeFileMetadata(action.path);
 
         result.deleted++;
         done++;
@@ -276,13 +281,13 @@ export class SyncEngine {
     }
 
     // Save metadata (META-05)
-    const state = this.metadataManager.getState();
+    const state = metadataManager.getState();
     state.lastSyncedAt = Date.now();
-    await this.metadataManager.saveLocal(state);
+    await metadataManager.saveLocal(state);
 
     // Backup to QStorage (non-blocking, catch errors)
     try {
-      await this.metadataManager.backupToQStorage(state);
+      await metadataManager.backupToQStorage(state);
     } catch (error) {
       console.error('Failed to backup metadata to QStorage:', error);
       // Don't add to errors array - this is not a user-facing error
@@ -310,6 +315,10 @@ export class SyncEngine {
       throw new Error('SyncEngine not initialized');
     }
 
+    // Capture non-null references for use in loop
+    const transferManager = this.transferManager;
+    const metadataManager = this.metadataManager;
+
     const result = {
       uploaded: 0,
       downloaded: 0,
@@ -336,10 +345,11 @@ export class SyncEngine {
             // Upload local version to remote
             const content = await this.plugin.app.vault.adapter.readBinary(resolution.path);
             const stat = await this.plugin.app.vault.adapter.stat(resolution.path);
-            const localMtime = stat?.mtime ?? Date.now();
+            if (!stat) throw new Error(`File not found: ${resolution.path}`);
+            const localMtime = stat.mtime ?? Date.now();
 
             await withRetry(
-              () => this.transferManager.upload(resolution.path, content, localMtime),
+              () => transferManager.upload(resolution.path, content, localMtime),
               {
                 maxRetries: 3,
                 baseDelay: 1000,
@@ -349,7 +359,7 @@ export class SyncEngine {
               }
             );
 
-            this.metadataManager.updateFileMetadata(resolution.path, {
+            metadataManager.updateFileMetadata(resolution.path, {
               localMtime,
               remoteMtime: localMtime,
               syncedAt: Date.now(),
@@ -364,7 +374,7 @@ export class SyncEngine {
           case 'keep_remote': {
             // Download remote version to local
             const { content, remoteMtime } = await withRetry(
-              () => this.transferManager.downloadFile(resolution.path),
+              () => transferManager.downloadFile(resolution.path),
               {
                 maxRetries: 3,
                 baseDelay: 1000,
@@ -387,7 +397,7 @@ export class SyncEngine {
 
             await this.plugin.app.vault.adapter.writeBinary(resolution.path, content);
 
-            this.metadataManager.updateFileMetadata(resolution.path, {
+            metadataManager.updateFileMetadata(resolution.path, {
               localMtime: remoteMtime,
               remoteMtime,
               syncedAt: Date.now(),
@@ -402,7 +412,7 @@ export class SyncEngine {
           case 'keep_both': {
             // Download remote version and save as conflict copy
             const { content, remoteMtime } = await withRetry(
-              () => this.transferManager.downloadFile(resolution.path),
+              () => transferManager.downloadFile(resolution.path),
               {
                 maxRetries: 3,
                 baseDelay: 1000,
@@ -431,7 +441,7 @@ export class SyncEngine {
 
             // Upload conflict copy to remote (so it syncs to other devices)
             await withRetry(
-              () => this.transferManager.upload(conflictPath, content, remoteMtime),
+              () => transferManager.upload(conflictPath, content, remoteMtime),
               {
                 maxRetries: 3,
                 baseDelay: 1000,
@@ -442,7 +452,7 @@ export class SyncEngine {
             );
 
             // Update metadata for conflict copy
-            this.metadataManager.updateFileMetadata(conflictPath, {
+            metadataManager.updateFileMetadata(conflictPath, {
               localMtime: remoteMtime,
               remoteMtime,
               syncedAt: Date.now(),
@@ -452,12 +462,13 @@ export class SyncEngine {
 
             // Update metadata for original file (local version stays as-is)
             const localStat = await this.plugin.app.vault.adapter.stat(resolution.path);
-            const localMtime = localStat?.mtime ?? Date.now();
+            if (!localStat) throw new Error(`File not found: ${resolution.path}`);
+            const localMtime = localStat.mtime ?? Date.now();
             const localContent = await this.plugin.app.vault.adapter.readBinary(resolution.path);
 
             // Upload local version to remote
             await withRetry(
-              () => this.transferManager.upload(resolution.path, localContent, localMtime),
+              () => transferManager.upload(resolution.path, localContent, localMtime),
               {
                 maxRetries: 3,
                 baseDelay: 1000,
@@ -467,7 +478,7 @@ export class SyncEngine {
               }
             );
 
-            this.metadataManager.updateFileMetadata(resolution.path, {
+            metadataManager.updateFileMetadata(resolution.path, {
               localMtime,
               remoteMtime: localMtime,
               syncedAt: Date.now(),
@@ -580,8 +591,11 @@ export class SyncEngine {
       throw new Error('SyncEngine not initialized');
     }
 
+    // Capture non-null reference for use in closures
+    const transferManager = this.transferManager;
+
     // List all files under old prefix
-    const files = await this.transferManager.listRemoteFilesRaw(oldPrefix);
+    const files = await transferManager.listRemoteFilesRaw(oldPrefix);
     const total = files.length;
     let done = 0;
 
@@ -596,7 +610,7 @@ export class SyncEngine {
       onProgress?.(relativePath, done, total);
 
       // Copy object
-      await this.transferManager!.copyObject(file.key, newKey);
+      await transferManager.copyObject(file.key, newKey);
 
       done++;
       onProgress?.(relativePath, done, total);

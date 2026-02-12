@@ -1,6 +1,7 @@
 import esbuild from 'esbuild';
 import process from 'process';
 import builtins from 'builtin-modules';
+import { copyFileSync, mkdirSync } from 'fs';
 
 const banner = `/*
 THIS IS A GENERATED FILE. DO NOT EDIT.
@@ -8,6 +9,9 @@ THIS IS A GENERATED FILE. DO NOT EDIT.
 `;
 
 const prod = process.argv[2] === 'production';
+
+// Ensure dist folder exists
+mkdirSync('dist', { recursive: true });
 
 const context = await esbuild.context({
   banner: {
@@ -36,14 +40,23 @@ const context = await esbuild.context({
   logLevel: 'info',
   sourcemap: prod ? false : 'inline',
   treeShaking: true,
-  outfile: 'main.js',
+  outfile: 'dist/main.js',
   minify: prod,
   platform: 'node',
 });
 
+// Copy manifest and styles to dist
+function copyAssets() {
+  copyFileSync('manifest.json', 'dist/manifest.json');
+  copyFileSync('styles.css', 'dist/styles.css');
+  console.log('✓ Copied manifest.json and styles.css to dist/');
+}
+
 if (prod) {
   await context.rebuild();
+  copyAssets();
   process.exit(0);
 } else {
   await context.watch();
+  copyAssets();
 }

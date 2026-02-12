@@ -1,0 +1,24 @@
+{
+  "name": "obsidian-qstorage-sync",
+  "version": "1.0.0",
+  "description": "Obsidian plugin for syncing with QStorage",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production"
+  },
+  "keywords": ["obsidian", "plugin", "qstorage", "sync"],
+  "author": "QStorage Sync Contributors",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "0.24.2",
+    "obsidian": "^1.7.3",
+    "tslib": "2.8.1",
+    "typescript": "5.7.3"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.710.0"
+  }
+}

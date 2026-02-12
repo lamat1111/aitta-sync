@@ -9,6 +9,7 @@ import {
   UploadPartCommand,
   CompleteMultipartUploadCommand,
   AbortMultipartUploadCommand,
+  CopyObjectCommand,
 } from '@aws-sdk/client-s3';
 
 const MULTIPART_THRESHOLD_BYTES = 50 * 1024 * 1024; // 50MB
@@ -313,6 +314,62 @@ export class FileTransferManager {
             key: relativeKey,
             size: object.Size || 0,
             lastModified: object.LastModified || new Date(0),
+          });
+        }
+      }
+
+      continuationToken = response.NextContinuationToken;
+    } while (continuationToken);
+
+    return files;
+  }
+
+  /**
+   * Copy object from one S3 key to another within the same bucket.
+   * Used for prefix migration.
+   *
+   * @param sourceKey - Full S3 key (with prefix) for source object
+   * @param destKey - Full S3 key (with prefix) for destination object
+   */
+  async copyObject(sourceKey: string, destKey: string): Promise<void> {
+    const client = this.getClient();
+    const command = new CopyObjectCommand({
+      Bucket: this.bucketName,
+      CopySource: `${this.bucketName}/${sourceKey}`,
+      Key: destKey,
+    });
+
+    await client.send(command);
+  }
+
+  /**
+   * List remote files with raw S3 keys (without stripping prefix).
+   * Used for migration to list files under old prefix.
+   *
+   * @param prefix - S3 prefix to list (full prefix, not relative vault path)
+   * @returns Array of objects with raw S3 keys and sizes
+   */
+  async listRemoteFilesRaw(prefix: string): Promise<Array<{ key: string; size: number }>> {
+    const client = this.getClient();
+    const files: Array<{ key: string; size: number }> = [];
+    let continuationToken: string | undefined;
+
+    do {
+      const command = new ListObjectsV2Command({
+        Bucket: this.bucketName,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+      });
+
+      const response = await client.send(command);
+
+      if (response.Contents) {
+        for (const object of response.Contents) {
+          if (!object.Key) continue;
+
+          files.push({
+            key: object.Key,
+            size: object.Size || 0,
           });
         }
       }

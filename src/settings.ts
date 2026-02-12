@@ -180,6 +180,21 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
         })
     );
 
+    // Sync Now button (only shown if credentials configured)
+    if (this.plugin.settings.accessKeyId && this.plugin.settings.secretAccessKey && this.plugin.settings.bucketName) {
+      new Setting(containerEl)
+        .setName('Sync Now')
+        .setDesc('Analyze and sync vault with QStorage')
+        .addButton((button) =>
+          button
+            .setButtonText('Sync Now')
+            .setCta()
+            .onClick(() => {
+              this.plugin.triggerSync();
+            })
+        );
+    }
+
     // Sync Settings section
     containerEl.createDiv({ cls: 'setting-item-separator' });
     containerEl.createEl('h3', { text: 'Sync Settings' });

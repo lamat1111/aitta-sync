@@ -1,6 +1,7 @@
-import { Plugin } from 'obsidian';
+import { Plugin, Notice } from 'obsidian';
 import { QStorageSyncSettings, DEFAULT_SETTINGS, QStorageSyncSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
+import { SyncPreviewModal } from './sync-preview-modal';
 
 export default class QStorageSyncPlugin extends Plugin {
   settings!: QStorageSyncSettings;
@@ -15,6 +16,20 @@ export default class QStorageSyncPlugin extends Plugin {
       this.syncEngine = new SyncEngine(this);
       await this.syncEngine.initialize();
     }
+
+    // Add ribbon icon for sync (MSYN-01)
+    this.addRibbonIcon('refresh-cw', 'QStorage Sync', () => {
+      this.triggerSync();
+    });
+
+    // Add command for keyboard shortcut access
+    this.addCommand({
+      id: 'sync-now',
+      name: 'Sync Now',
+      callback: () => {
+        this.triggerSync();
+      },
+    });
   }
 
   onunload() {
@@ -43,5 +58,19 @@ export default class QStorageSyncPlugin extends Plugin {
       this.syncEngine = new SyncEngine(this);
       await this.syncEngine.initialize();
     }
+  }
+
+  /**
+   * Trigger sync flow - opens preview modal
+   */
+  triggerSync(): void {
+    // Check if sync engine is initialized
+    if (!this.syncEngine) {
+      new Notice('Configure QStorage credentials first');
+      return;
+    }
+
+    // Open sync preview modal
+    new SyncPreviewModal(this.app, this.syncEngine, this).open();
   }
 }

@@ -261,6 +261,213 @@ export class SyncEngine {
   }
 
   /**
+   * Execute conflict resolutions
+   *
+   * Applies user's resolution choices for conflicted files.
+   * Each resolution choice executes as: keep_local (upload), keep_remote (download),
+   * keep_newer (auto-select based on mtime), or keep_both (create conflict copy).
+   *
+   * @param resolutions - Array of conflict resolution decisions
+   * @param onProgress - Optional callback for progress updates
+   * @returns Summary with counts and errors
+   */
+  async executeConflictResolutions(
+    resolutions: ConflictResolution[],
+    onProgress?: (current: string, done: number, total: number) => void
+  ): Promise<{ uploaded: number; downloaded: number; conflictCopies: number; errors: Array<{ path: string; error: string }> }> {
+    if (!this.transferManager || !this.metadataManager) {
+      throw new Error('SyncEngine not initialized');
+    }
+
+    const result = {
+      uploaded: 0,
+      downloaded: 0,
+      conflictCopies: 0,
+      errors: [] as Array<{ path: string; error: string }>,
+    };
+
+    const total = resolutions.length;
+    let done = 0;
+
+    for (const resolution of resolutions) {
+      try {
+        onProgress?.(resolution.path, done, total);
+
+        let finalChoice = resolution.choice;
+
+        // Handle keep_newer by determining which is actually newer
+        if (finalChoice === 'keep_newer') {
+          finalChoice = resolution.localMtime > resolution.remoteMtime ? 'keep_local' : 'keep_remote';
+        }
+
+        switch (finalChoice) {
+          case 'keep_local': {
+            // Upload local version to remote
+            const content = await this.plugin.app.vault.adapter.readBinary(resolution.path);
+            const stat = await this.plugin.app.vault.adapter.stat(resolution.path);
+            const localMtime = stat?.mtime ?? Date.now();
+
+            await this.transferManager.upload(resolution.path, content, localMtime);
+
+            this.metadataManager.updateFileMetadata(resolution.path, {
+              localMtime,
+              remoteMtime: localMtime,
+              syncedAt: Date.now(),
+              size: content.byteLength,
+              hash: '',
+            });
+
+            result.uploaded++;
+            break;
+          }
+
+          case 'keep_remote': {
+            // Download remote version to local
+            const { content, remoteMtime } = await this.transferManager.downloadFile(resolution.path);
+
+            // Ensure parent directory exists
+            const pathParts = resolution.path.split('/');
+            if (pathParts.length > 1) {
+              const parentDir = pathParts.slice(0, -1).join('/');
+              try {
+                await this.plugin.app.vault.adapter.mkdir(parentDir);
+              } catch (error) {
+                // Directory might already exist
+              }
+            }
+
+            await this.plugin.app.vault.adapter.writeBinary(resolution.path, content);
+
+            this.metadataManager.updateFileMetadata(resolution.path, {
+              localMtime: remoteMtime,
+              remoteMtime,
+              syncedAt: Date.now(),
+              size: content.byteLength,
+              hash: '',
+            });
+
+            result.downloaded++;
+            break;
+          }
+
+          case 'keep_both': {
+            // Download remote version and save as conflict copy
+            const { content, remoteMtime } = await this.transferManager.downloadFile(resolution.path);
+
+            // Generate conflict copy path: insert -conflict-YYYY-MM-DDTHH-MM-SS before extension
+            const conflictPath = this.generateConflictCopyPath(resolution.path);
+
+            // Ensure parent directory exists
+            const pathParts = conflictPath.split('/');
+            if (pathParts.length > 1) {
+              const parentDir = pathParts.slice(0, -1).join('/');
+              try {
+                await this.plugin.app.vault.adapter.mkdir(parentDir);
+              } catch (error) {
+                // Directory might already exist
+              }
+            }
+
+            // Write conflict copy to local vault
+            await this.plugin.app.vault.adapter.writeBinary(conflictPath, content);
+
+            // Upload conflict copy to remote (so it syncs to other devices)
+            await this.transferManager.upload(conflictPath, content, remoteMtime);
+
+            // Update metadata for conflict copy
+            this.metadataManager.updateFileMetadata(conflictPath, {
+              localMtime: remoteMtime,
+              remoteMtime,
+              syncedAt: Date.now(),
+              size: content.byteLength,
+              hash: '',
+            });
+
+            // Update metadata for original file (local version stays as-is)
+            const localStat = await this.plugin.app.vault.adapter.stat(resolution.path);
+            const localMtime = localStat?.mtime ?? Date.now();
+            const localContent = await this.plugin.app.vault.adapter.readBinary(resolution.path);
+
+            // Upload local version to remote
+            await this.transferManager.upload(resolution.path, localContent, localMtime);
+
+            this.metadataManager.updateFileMetadata(resolution.path, {
+              localMtime,
+              remoteMtime: localMtime,
+              syncedAt: Date.now(),
+              size: localContent.byteLength,
+              hash: '',
+            });
+
+            result.conflictCopies++;
+            result.uploaded++; // Original file was uploaded
+            break;
+          }
+        }
+
+        done++;
+        onProgress?.(resolution.path, done, total);
+      } catch (error: any) {
+        result.errors.push({
+          path: resolution.path,
+          error: error.message || 'Unknown error',
+        });
+        done++;
+      }
+    }
+
+    // Save metadata after conflict resolution
+    const state = this.metadataManager.getState();
+    state.lastSyncedAt = Date.now();
+    await this.metadataManager.saveLocal(state);
+
+    // Backup to QStorage (non-blocking)
+    try {
+      await this.metadataManager.backupToQStorage(state);
+    } catch (error) {
+      console.error('Failed to backup metadata to QStorage:', error);
+    }
+
+    return result;
+  }
+
+  /**
+   * Generate conflict copy path with timestamp
+   *
+   * Inserts -conflict-YYYY-MM-DDTHH-MM-SS before the file extension.
+   * Example: notes/meeting.md -> notes/meeting-conflict-2026-02-12T14-30-00.md
+   */
+  private generateConflictCopyPath(originalPath: string): string {
+    const now = new Date();
+
+    // Format timestamp: YYYY-MM-DDTHH-MM-SS (using hyphens for filesystem safety)
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    const hours = String(now.getHours()).padStart(2, '0');
+    const minutes = String(now.getMinutes()).padStart(2, '0');
+    const seconds = String(now.getSeconds()).padStart(2, '0');
+
+    const timestamp = `${year}-${month}-${day}T${hours}-${minutes}-${seconds}`;
+
+    // Split path into directory, filename, and extension
+    const lastSlash = originalPath.lastIndexOf('/');
+    const directory = lastSlash >= 0 ? originalPath.substring(0, lastSlash + 1) : '';
+    const filename = lastSlash >= 0 ? originalPath.substring(lastSlash + 1) : originalPath;
+
+    const lastDot = filename.lastIndexOf('.');
+    if (lastDot > 0) {
+      // Has extension
+      const name = filename.substring(0, lastDot);
+      const ext = filename.substring(lastDot);
+      return `${directory}${name}-conflict-${timestamp}${ext}`;
+    } else {
+      // No extension
+      return `${directory}${filename}-conflict-${timestamp}`;
+    }
+  }
+
+  /**
    * Force full sync by clearing metadata
    *
    * Clears local sync metadata so the next analyze() treats all files as new.

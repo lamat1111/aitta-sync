@@ -174,13 +174,99 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| (populated during roadmap creation) | | |
+| CONF-01 | Phase 1 | Pending |
+| CONF-02 | Phase 1 | Pending |
+| CONF-03 | Phase 1 | Pending |
+| CONF-04 | Phase 1 | Pending |
+| CONF-05 | Phase 1 | Pending |
+| CONF-06 | Phase 1 | Pending |
+| CONF-07 | Phase 1 | Pending |
+| CONF-08 | Phase 1 | Pending |
+| SYNC-01 | Phase 2 | Pending |
+| SYNC-02 | Phase 2 | Pending |
+| SYNC-03 | Phase 2 | Pending |
+| SYNC-04 | Phase 2 | Pending |
+| SYNC-05 | Phase 2 | Pending |
+| SYNC-06 | Phase 2 | Pending |
+| SYNC-07 | Phase 2 | Pending |
+| SYNC-08 | Phase 2 | Pending |
+| SYNC-09 | Phase 2 | Pending |
+| SYNC-10 | Phase 2 | Pending |
+| SYNC-11 | Phase 2 | Pending |
+| SYNC-12 | Phase 2 | Pending |
+| SYNC-13 | Phase 2 | Pending |
+| SYNC-14 | Phase 2 | Pending |
+| META-01 | Phase 2 | Pending |
+| META-02 | Phase 2 | Pending |
+| META-03 | Phase 2 | Pending |
+| META-04 | Phase 2 | Pending |
+| META-05 | Phase 2 | Pending |
+| META-06 | Phase 2 | Pending |
+| EXCL-01 | Phase 2 | Pending |
+| EXCL-02 | Phase 2 | Pending |
+| EXCL-03 | Phase 2 | Pending |
+| EXCL-04 | Phase 2 | Pending |
+| EXCL-05 | Phase 2 | Pending |
+| EXCL-06 | Phase 2 | Pending |
+| EXCL-07 | Phase 2 | Pending |
+| MSYN-01 | Phase 3 | Pending |
+| MSYN-02 | Phase 3 | Pending |
+| MSYN-03 | Phase 3 | Pending |
+| MSYN-04 | Phase 3 | Pending |
+| MSYN-05 | Phase 3 | Pending |
+| MSYN-06 | Phase 3 | Pending |
+| MSYN-07 | Phase 3 | Pending |
+| MSYN-08 | Phase 3 | Pending |
+| MSYN-09 | Phase 3 | Pending |
+| CONF-R01 | Phase 3 | Pending |
+| CONF-R02 | Phase 3 | Pending |
+| CONF-R03 | Phase 3 | Pending |
+| CONF-R04 | Phase 3 | Pending |
+| CONF-R05 | Phase 3 | Pending |
+| CONF-R06 | Phase 3 | Pending |
+| CONF-R07 | Phase 3 | Pending |
+| CONF-R08 | Phase 3 | Pending |
+| CONF-R09 | Phase 3 | Pending |
+| ADVN-01 | Phase 3 | Pending |
+| ADVN-02 | Phase 3 | Pending |
+| ADVN-03 | Phase 3 | Pending |
+| ADVN-04 | Phase 3 | Pending |
+| ADVN-05 | Phase 3 | Pending |
+| ADVN-06 | Phase 3 | Pending |
+| ADVN-07 | Phase 3 | Pending |
+| AUTO-01 | Phase 4 | Pending |
+| AUTO-02 | Phase 4 | Pending |
+| AUTO-03 | Phase 4 | Pending |
+| AUTO-04 | Phase 4 | Pending |
+| AUTO-05 | Phase 4 | Pending |
+| AUTO-06 | Phase 4 | Pending |
+| AUTO-07 | Phase 4 | Pending |
+| AUTO-08 | Phase 4 | Pending |
+| AUTO-09 | Phase 4 | Pending |
+| PAUS-01 | Phase 4 | Pending |
+| PAUS-02 | Phase 4 | Pending |
+| PAUS-03 | Phase 4 | Pending |
+| PAUS-04 | Phase 4 | Pending |
+| PAUS-05 | Phase 4 | Pending |
+| PAUS-06 | Phase 4 | Pending |
+| STAT-01 | Phase 4 | Pending |
+| STAT-02 | Phase 4 | Pending |
+| STAT-03 | Phase 4 | Pending |
+| STAT-04 | Phase 4 | Pending |
+| STAT-05 | Phase 4 | Pending |
+| ERRH-01 | Phase 4 | Pending |
+| ERRH-02 | Phase 4 | Pending |
+| ERRH-03 | Phase 4 | Pending |
+| ERRH-04 | Phase 4 | Pending |
+| ERRH-05 | Phase 4 | Pending |
+| ERRH-06 | Phase 4 | Pending |
+| ERRH-07 | Phase 4 | Pending |
 
 **Coverage:**
 - v1 requirements: 65 total
-- Mapped to phases: 0
-- Unmapped: 65
+- Mapped to phases: 65
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-02-12*
-*Last updated: 2026-02-12 after initial definition*
+*Last updated: 2026-02-12 after roadmap creation*

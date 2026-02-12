@@ -2,3 +2,28 @@
  * QStorage Sync Plugin Styles
  * Custom styles for the plugin UI
  */
+
+/* QStorage endpoint/region info display */
+.qstorage-info {
+  color: var(--text-muted);
+  font-size: 0.85em;
+  margin-bottom: 0.5em;
+}
+
+/* Test connection result display */
+.qstorage-test-result {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+.qstorage-test-success {
+  background: var(--background-modifier-success);
+  color: var(--text-success);
+}
+
+.qstorage-test-error {
+  background: var(--background-modifier-error);
+  color: var(--text-error);
+}

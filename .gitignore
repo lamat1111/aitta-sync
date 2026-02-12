@@ -1,5 +1,37 @@
+# Environment variables
 .env
+.env.local
+
+# Dependencies
 node_modules/
 
-#custom
+# Build outputs
+main.js
+*.js.map
+dist/
+build/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Testing
+coverage/
+.nyc_output/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Plugin development
+data.json
+
+# Custom
 .agents
+.claude

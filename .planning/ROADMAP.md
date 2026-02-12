@@ -14,7 +14,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Foundation & Configuration** - Plugin scaffolding and QStorage connection
 - [x] **Phase 2: Core Sync Engine** - Bidirectional sync logic with metadata tracking
-- [ ] **Phase 3: Manual Sync UI** - Preview modal and conflict resolution workflow
+- [x] **Phase 3: Manual Sync UI** - Preview modal and conflict resolution workflow
 - [ ] **Phase 4: Auto-Sync & Resilience** - Automation, status indicators, and error handling
 
 ## Phase Details
@@ -70,9 +70,9 @@ Plans:
 **Plans:** 3 plans
 
 Plans:
-- [ ] 03-01-PLAN.md — Sync preview modal with progress, ribbon icon, and settings button
-- [ ] 03-02-PLAN.md — Conflict resolution modal and sync flow integration
-- [ ] 03-03-PLAN.md — Advanced operations: force full sync and prefix migration
+- [x] 03-01-PLAN.md — Sync preview modal with progress, ribbon icon, and settings button
+- [x] 03-02-PLAN.md — Conflict resolution modal and sync flow integration
+- [x] 03-03-PLAN.md — Advanced operations: force full sync and prefix migration
 
 ### Phase 4: Auto-Sync & Resilience
 **Goal**: Plugin can automatically sync on file changes with robust error handling and status visibility
@@ -106,5 +106,5 @@ Phases execute in numeric order: 1 -> 2 -> 3 -> 4
 |-------|----------------|--------|-----------|
 | 1. Foundation & Configuration | 1/1 | Complete | 2026-02-12 |
 | 2. Core Sync Engine | 3/3 | Complete | 2026-02-12 |
-| 3. Manual Sync UI | 0/3 | Not started | - |
+| 3. Manual Sync UI | 3/3 | Complete | 2026-02-12 |
 | 4. Auto-Sync & Resilience | 0/4 | Not started | - |

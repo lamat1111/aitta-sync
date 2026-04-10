@@ -5,8 +5,9 @@
 # Dependencies
 node_modules/
 
-# Build outputs
+# Build outputs (canonical output is in dist/)
 main.js
+styles.css
 *.js.map
 dist/
 build/

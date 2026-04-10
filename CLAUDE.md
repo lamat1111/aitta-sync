@@ -81,4 +81,4 @@ The sync flow is a 3-stage pipeline: **Analyze → Preview → Execute**.
 
 ## Security Note
 
-The `.env` file at the repo root contains actual QStorage credentials. It is listed in `.gitignore` but was committed. Avoid exposing these in any output or logs.
+The `.env` file at the repo root contains QStorage credentials and is gitignored. Never log or expose credentials in output.

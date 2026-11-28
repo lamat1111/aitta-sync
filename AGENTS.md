@@ -1,0 +1,104 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository. `CLAUDE.md` only imports this file, so keep all instructions here.
+
+## Project Overview
+
+This is **QStorage Sync**, an Obsidian plugin that syncs vault files with Quilibrium's QStorage (S3-compatible decentralized storage). The plugin uses the AWS S3 SDK against a custom endpoint (`https://qstorage.quilibrium.com`, region `q-world-1`).
+
+## Build & Development Commands
+
+```bash
+# Install dependencies
+npm install
+
+# Development mode (esbuild watch with sourcemaps)
+npm run dev
+
+# Production build (minified, no sourcemaps, output to dist/)
+npm run build
+
+# Type-check only (no emit)
+npx tsc --noEmit
+
+# Install plugin into an Obsidian vault for testing (Windows)
+powershell -File install-local.ps1 -VaultPath "C:\path\to\vault"
+
+# Install plugin into an Obsidian vault for testing (macOS/Linux)
+./install-local.sh /path/to/vault
+```
+
+Tests:
+
+- `npm test` runs `tests/sync/sync.test.ts`: simulated devices (in-memory vaults + an in-memory S3 in `tests/sync/fakes.ts`) drive the real analyzer and engine. Offline, ~1s. Add a scenario here for any sync behaviour change, and check it fails without the fix.
+- `npm run test:live` runs `tests/sync/live.test.ts` against real QStorage, under a throwaway prefix it deletes afterwards. Reads `QSTORAGE_*` from `.env`; skips if missing.
+- `tests/*.js` are older standalone QStorage API probes (own `package.json`).
+
+## Build Output
+
+- **Dev mode**: outputs `dist/main.js` with inline sourcemaps, also copies `manifest.json` and `styles.css` to `dist/`
+- **Production**: outputs minified `dist/main.js` without sourcemaps plus manifest and styles in `dist/`
+- `dist/` is gitignored. The build copies `styles.css` from the repo root, so that root file is a source file, not a build artifact.
+
+## Architecture
+
+The plugin follows Obsidian's plugin lifecycle pattern with `QStorageSyncPlugin` ([src/main.ts](src/main.ts)) as the entry point. All source is in `src/`, TypeScript with strict mode targeting ES2020.
+
+### Core Sync Pipeline
+
+The sync flow is a 3-stage pipeline: **Analyze → Preview → Execute**.
+
+1. **SyncAnalyzer** ([src/sync-analyzer.ts](src/sync-analyzer.ts)) - Three-way comparison (local vault files, remote QStorage objects, sync metadata) producing a `SyncPlan` with categorized actions (upload/download/delete/conflict/unchanged). Uses 1-second mtime tolerance for filesystem rounding.
+
+2. **SyncPreviewModal** ([src/sync-preview-modal.ts](src/sync-preview-modal.ts)) - Shows the plan in an Obsidian modal with expandable file lists. If conflicts exist, opens `ConflictResolutionModal` before execution.
+
+3. **SyncEngine** ([src/sync-engine.ts](src/sync-engine.ts)) - Orchestrator that wires all components together and executes the plan with concurrency limit (3 concurrent S3 operations). Handles uploads, downloads, deletions, conflict resolutions, and metadata persistence.
+
+### Key Components
+
+| Module | Responsibility |
+|--------|---------------|
+| [qstorage-client.ts](src/qstorage-client.ts) | S3Client factory with hardcoded QStorage endpoint + connection testing |
+| [file-transfer.ts](src/file-transfer.ts) | All S3 operations: PutObject, GetObject, DeleteObject, HeadObject, ListObjectsV2, multipart upload (≥50MB), CopyObject for prefix migration |
+| [sync-metadata.ts](src/sync-metadata.ts) | Persists `SyncState` locally in the plugin folder (`sync-state.json`), bound to one bucket + prefix. Local-only on purpose (see Sync safety rules) |
+| [exclusion.ts](src/exclusion.ts) | Glob-based file exclusion with built-in defaults (workspace files, .trash) and user-configurable patterns |
+| [error-handler.ts](src/error-handler.ts) | S3 error classification (auth/bucket/rate-limit/network/not-found) + `withRetry()` exponential backoff (3 retries, 1s/2s/4s) |
+| [auto-sync.ts](src/auto-sync.ts) | File event listener with debouncing (3s delay, 5s max wait). Auto-pauses on conflict detection |
+| [status-bar.ts](src/status-bar.ts) | Status bar widget showing sync state (synced/syncing/paused/error/not-configured) |
+| [conflict-modal.ts](src/conflict-modal.ts) | UI for per-file conflict resolution (keep local/remote/newer/both) |
+| [settings.ts](src/settings.ts) | Settings tab with credentials, bucket config, exclusion patterns, auto-sync toggle, force full sync, prefix migration |
+| [sync-types.ts](src/sync-types.ts) | Shared type definitions: `SyncState`, `FileMetadata`, `SyncPlan`, `SyncAction`, `ConflictResolution` |
+
+### Data Flow
+
+- **mtime tracking**: Local mtime comes from Obsidian's `vault.adapter.stat()`. Remote mtime is stored as S3 user metadata (`x-amz-meta-mtime`) and retrieved via `HeadObject`.
+- **Metadata lifecycle**: On load → local file if it belongs to the current bucket + prefix → otherwise empty state (first-sync comparison). After sync → save local.
+- **Bucket prefix**: All S3 keys are prefixed with `settings.bucketPrefix` to support multiple vaults in one bucket. Prefix migration uses `CopyObject`.
+
+## Sync safety rules
+
+These exist because each one was a real data-loss bug (see `.agents/reports/pre-testing-review_2026-11-28.md`):
+
+- Never restore or share sync metadata between devices. Another device's history makes this device's missing files look deleted.
+- After writing a file to the vault, record the mtime read back with `stat`, never the remote mtime.
+- An edit always wins over a deletion. Deletions are recoverable: local files go to the vault `.trash/`, remote objects are copied to `<prefix>.trash/` before deletion.
+- Without sync history, never overwrite: identical files are adopted into metadata, differing ones become conflicts.
+- A file that cannot be checked (failed stat or HEAD) is left alone and reported, never treated as missing.
+- Every destructive or overwriting action re-checks the file right before acting and skips if it changed since analysis.
+- Auto-sync never executes plans with conflicts or a mass deletion (`isMassDeletion`).
+- QStorage reads CopyObject's `CopySource` literally (no URL decoding) and rejects non-ASCII there; see `canCopyServerSide` in `file-transfer.ts`.
+
+## Important Conventions
+
+- The `obsidian` module is external (provided by the host app at runtime). Never bundle it.
+- All S3 operations must use `forcePathStyle: true` (QStorage requirement).
+- CSS uses Obsidian CSS variables (e.g., `var(--text-muted)`, `var(--background-modifier-error)`). Never use hardcoded colors.
+- Comment references like `SYNC-01`, `META-04`, `EXCL-03`, `AUTO-05` correspond to requirement IDs from the PRD.
+- Hash computation in `FileMetadata` is deferred (always empty string `''` in v1).
+- This repo is meant to go public. Never commit the owner's real name, absolute user-profile paths, real account addresses, keys or device identifiers, including in fixtures, comments, logs and screenshots.
+
+## Security Note
+
+The `.env` file at the repo root contains QStorage credentials and is gitignored. Never read, log or expose credentials in output.
+
+*Last updated: 2026-11-28*

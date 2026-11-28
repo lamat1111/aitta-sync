@@ -21,6 +21,7 @@
   "devDependencies": {
     "@esbuild/win32-x64": "^0.27.3",
     "@types/node": "^22.10.5",
+    "@xmldom/xmldom": "0.9.12",
     "builtin-modules": "^4.0.0",
     "esbuild": "0.24.2",
     "obsidian": "^1.7.3",

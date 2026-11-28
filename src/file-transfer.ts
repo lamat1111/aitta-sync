@@ -306,7 +306,29 @@ export class FileTransferManager {
       ) {
         return null;
       }
+      // Obsidian on Android cannot read a HEAD error response: a 404 arrives as
+      // "IOException Stream closed" (measured 2026-11-28, Obsidian 1.15.1).
+      // Confirm absence with a listing before calling the file missing, so a
+      // real network failure is never mistaken for "deleted".
+      if (error.name === 'NetworkError' && (await this.confirmedAbsent(vaultPath))) {
+        return null;
+      }
       throw error;
+    }
+  }
+
+  /** True only if a listing succeeds and does not contain the key. */
+  private async confirmedAbsent(vaultPath: string): Promise<boolean> {
+    const key = this.getS3Key(vaultPath);
+    try {
+      const response = await this.getClient().send(new ListObjectsV2Command({
+        Bucket: this.bucketName,
+        Prefix: key,
+        MaxKeys: 10,
+      }));
+      return !(response.Contents ?? []).some(o => o.Key === key);
+    } catch {
+      return false;
     }
   }
 

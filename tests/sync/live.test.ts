@@ -8,11 +8,12 @@
  * Needs QSTORAGE_ACCESS_KEY_ID, QSTORAGE_SECRET_ACCESS_KEY and a bucket in
  * QSTORAGE_TEST_BUCKET (or QSTORAGE_BUCKET to override).
  */
+import './setup-dom';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { DeleteObjectCommand, ListObjectsV2Command, PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
-import { createQStorageClient } from '../../src/qstorage-client';
+import { createQStorageClient, testConnection } from '../../src/qstorage-client';
 import { FakeVault, makeDevice, clock, count, NO_CHANGES } from './fakes';
 
 function loadEnv(path: string) {
@@ -24,6 +25,21 @@ function loadEnv(path: string) {
   }
 }
 loadEnv(process.env.QSTORAGE_ENV_FILE || '.env');
+
+// Count calls to the requestUrl stand-in: the plugin's client must send every
+// request through it (that is what makes it work on mobile).
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const obsidianStub: any = require('obsidian');
+let requestUrlCalls = 0;
+const putContentTypes: Array<string | undefined> = [];
+obsidianStub.transport = async (p: any) => {
+  requestUrlCalls++;
+  if (p.method === 'PUT') putContentTypes.push(p.contentType);
+  const res = await fetch(p.url, { method: p.method || 'GET', headers: p.headers, body: p.body });
+  const headers: Record<string, string> = {};
+  res.headers.forEach((v, k) => { headers[k] = v; });
+  return { status: res.status, headers, arrayBuffer: await res.arrayBuffer() };
+};
 
 const bucket = process.env.QSTORAGE_BUCKET || process.env.QSTORAGE_TEST_BUCKET || '';
 const client = createQStorageClient({
@@ -64,8 +80,30 @@ test('live: QStorage round trip with the real sync engine', async (t) => {
   }
   clock.now = Date.now();
 
-  await t.test('bucket is reachable', async () => {
+  await t.test('bucket is reachable through Obsidian requestUrl', async () => {
+    const before = requestUrlCalls;
     await client.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 }));
+    assert.equal(requestUrlCalls, before + 1);
+  });
+
+  await t.test('Test Connection checks reading and uploading, and leaves nothing behind', async () => {
+    const r = await testConnection({
+      accessKeyId: process.env.QSTORAGE_ACCESS_KEY_ID || '',
+      secretAccessKey: process.env.QSTORAGE_SECRET_ACCESS_KEY || '',
+      bucketName: bucket,
+      bucketPrefix: prefix,
+    });
+    assert.equal(r.success, true, r.message);
+    assert.match(r.message, /writable/);
+    assert.deepEqual(await listKeys(prefix), []);
+  });
+
+  await t.test('wrong credentials surface as an auth error, not a crash', async () => {
+    const bad = createQStorageClient({ accessKeyId: 'AKIAINVALIDINVALID00', secretAccessKey: 'invalid' });
+    await assert.rejects(bad.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 })), (e: any) => {
+      assert.ok([401, 403].includes(e.$metadata?.httpStatusCode), `status ${e.$metadata?.httpStatusCode} (${e.name})`);
+      return true;
+    });
   });
 
   const va = new FakeVault(), vb = new FakeVault();
@@ -78,6 +116,7 @@ test('live: QStorage round trip with the real sync engine', async (t) => {
     va.edit('100% sure.md', 'percent');
     const { result } = await run(A);
     assert.equal(result.uploaded, 2);
+    assert.ok(putContentTypes.length > 0 && putContentTypes.every(Boolean), 'uploads pass the signed Content-Type to requestUrl (mobile)');
     assert.deepEqual(result.errors, []);
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: `${prefix}Notes/hello world è.md` }));
     assert.equal(head.Metadata?.mtime, String(va.files.get('Notes/hello world è.md')!.mtime));

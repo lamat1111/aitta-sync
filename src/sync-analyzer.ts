@@ -36,6 +36,9 @@ export const MTIME_TOLERANCE_MS = 1000;
 // Metadata backup written by v1.0. No longer used, but old objects may exist.
 export const LEGACY_METADATA_KEY = '.sync-metadata.json';
 
+// Written and deleted by Test Connection; never sync it if a delete failed.
+export const WRITE_TEST_KEY = '.qstorage-sync-write-test';
+
 interface LocalFileInfo {
   mtime: number;
   size: number;
@@ -239,7 +242,7 @@ export class SyncAnalyzer {
     for (const file of files) {
       const path = file.key;
       // Skip folder markers (created by some S3 consoles) and the legacy backup.
-      if (path === '' || path.endsWith('/') || path === LEGACY_METADATA_KEY) continue;
+      if (path === '' || path.endsWith('/') || path === LEGACY_METADATA_KEY || path === WRITE_TEST_KEY) continue;
       if (this.exclusionEngine.isExcluded(path)) continue;
       remoteFiles.set(path, { lastModified: file.lastModified, size: file.size });
     }

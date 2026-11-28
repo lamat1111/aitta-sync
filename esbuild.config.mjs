@@ -42,7 +42,9 @@ const context = await esbuild.context({
   treeShaking: true,
   outfile: 'dist/main.js',
   minify: prod,
-  platform: 'node',
+  // Browser build of the AWS SDK: no Node built-ins, so it also loads on mobile.
+  // Network calls go through Obsidian's requestUrl (src/obsidian-http-handler.ts).
+  platform: 'browser',
 });
 
 // Copy manifest and styles to dist

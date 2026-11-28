@@ -17,6 +17,13 @@ export class FakeS3 {
   onGet: ((key: string) => void) | null = null;
   /** Number of GetObject calls, to check what gets downloaded. */
   gets = 0;
+  /**
+   * Behave like Obsidian on Android: a HEAD on a missing object fails as a
+   * network error ("IOException Stream closed") instead of a 404.
+   */
+  androidHead = false;
+  /** Make every ListObjectsV2 fail, to simulate a real outage. */
+  listDown = false;
 
   /** Put an object the way another tool would: no x-amz-meta-mtime. */
   putForeign(key: string, text: string) {
@@ -54,6 +61,9 @@ export class FakeS3 {
       }
       case 'HeadObjectCommand': {
         const o = this.objects.get(i.Key);
+        if (!o && this.androidHead) {
+          throw Object.assign(new Error('Network error: Request Failed. IOException Stream closed'), { name: 'NetworkError' });
+        }
         if (!o) throw notFound('NotFound');
         return { Metadata: o.meta, LastModified: o.lastModified, ContentLength: o.body.byteLength, ETag: '"x"' };
       }
@@ -75,6 +85,9 @@ export class FakeS3 {
         return {};
       }
       case 'ListObjectsV2Command':
+        if (this.listDown) {
+          throw Object.assign(new Error('Network error: offline'), { name: 'NetworkError' });
+        }
         return {
           Contents: [...this.objects.entries()]
             .filter(([k]) => k.startsWith(i.Prefix || ''))

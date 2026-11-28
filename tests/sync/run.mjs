@@ -13,11 +13,15 @@ const outDir = mkdtempSync(join(tmpdir(), 'qstorage-sync-tests-'));
 const entry = process.argv[2] || 'sync.test.ts';
 const outfile = join(outDir, entry.replace(/\.ts$/, '.cjs'));
 
+// Tests use the SDK's browser build, like the plugin itself (see
+// esbuild.config.mjs), so they exercise the same code that runs on mobile.
+
 try {
   await esbuild.build({
     entryPoints: [join(here, entry)],
     bundle: true,
-    platform: 'node',
+    platform: 'browser',
+    external: ['node:*', 'fs', 'path', 'os', 'url', 'child_process'],
     format: 'cjs',
     target: 'node18',
     outfile,

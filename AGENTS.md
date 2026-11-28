@@ -30,7 +30,9 @@ powershell -File install-local.ps1 -VaultPath "C:\path\to\vault"
 
 Tests:
 
-- `npm test` runs `tests/sync/sync.test.ts`: simulated devices (in-memory vaults + an in-memory S3 in `tests/sync/fakes.ts`) drive the real analyzer and engine. Offline, ~1s. Add a scenario here for any sync behaviour change, and check it fails without the fix.
+- `npm test` runs every `tests/sync/*.test.ts` except `live.test.ts`: simulated devices (in-memory vaults + an in-memory S3 in `tests/sync/fakes.ts`) drive the real analyzer and engine. Offline, ~1s. `sync.test.ts` holds the core scenarios, `ios.test.ts` Unicode names / iCloud / suspension / the WebKit floor, `diagnostics.test.ts` the report redaction, `regressions.test.ts` older behaviour. Add a scenario for any sync behaviour change, and check it fails without the fix.
+- `FakeVault(honorsMtime, names)` models file systems: `'exact'` (Windows/Android, NFC and NFD are two files), `'insensitive'` (APFS), `'decompose'` (stores new names as NFD). `unstatable` and `evicted` simulate iCloud placeholders.
+- `npm test` needs a fresh `npm run build`: two tests read `dist/main.js` (no Node `require`s, nothing newer than Safari 14).
 - `npm run test:live` runs `tests/sync/live.test.ts` against real QStorage, under a throwaway prefix it deletes afterwards. Reads `QSTORAGE_*` from `.env`; skips if missing.
 - Tests bundle the AWS SDK browser build like the plugin; `tests/sync/setup-dom.ts` supplies `DOMParser` via `@xmldom/xmldom` (Obsidian has it natively).
 - `tests/*.js` are older standalone QStorage API probes (own `package.json`).
@@ -68,6 +70,9 @@ The sync flow is a 3-stage pipeline: **Analyze → Preview → Execute**.
 | [status-bar.ts](src/status-bar.ts) | Status bar widget showing sync state (synced/syncing/paused/error/not-configured) |
 | [conflict-modal.ts](src/conflict-modal.ts) | UI for per-file conflict resolution (keep local/remote/newer/both) |
 | [settings.ts](src/settings.ts) | Settings tab with credentials, bucket config, exclusion patterns, auto-sync toggle, force full sync, prefix migration |
+| [path-names.ts](src/path-names.ts) | Canonical (NFC) file identity, on-disk folder name mapping, iCloud placeholder names |
+| [logger.ts](src/logger.ts) | Console logging plus an in-memory ring buffer for the diagnostic report |
+| [diagnostics.ts](src/diagnostics.ts) / [diagnostic-ui.ts](src/diagnostic-ui.ts) | Redacted diagnostic report and the settings button that copies it |
 | [sync-types.ts](src/sync-types.ts) | Shared type definitions: `SyncState`, `FileMetadata`, `SyncPlan`, `SyncAction`, `ConflictResolution` |
 
 ### Data Flow
@@ -89,6 +94,10 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 - Auto-sync never executes plans with conflicts or a mass deletion (`isMassDeletion`).
 - All network calls go through `ObsidianHttpHandler` (Obsidian `requestUrl`, with a timeout) and the bundle is built with `platform: 'browser'`. The plugin must load on Obsidian mobile, which has no Node built-ins; `npm test` fails if `dist/main.js` requires anything but `obsidian` (run `npm run build` first).
 - QStorage reads CopyObject's `CopySource` literally (no URL decoding) and rejects non-ASCII there; see `canCopyServerSide` in `file-transfer.ts`.
+- Files are identified by their NFC path (`canonicalPath`): sync history, plans and comparisons. Reads, writes, HEADs and deletes use the exact on-disk name (`action.localPath`) and bucket key (`action.remotePath`). QStorage keys are byte-exact (measured 2026-11-28: the NFC spelling of an NFD key is "not found"). Two names that differ only in Unicode form are skipped and reported, never merged.
+- A delete is never planned for a file that has an iCloud placeholder (`.name.icloud`), and an upload is skipped if fewer bytes are read than `stat` reported.
+- Log through `logger` (not `console`), so lines reach the diagnostic report. Never log credentials; the report redacts them anyway (`redactSecrets`), and `diagnostics.test.ts` proves it.
+- No regex lookbehind or other post-Safari-14 features in `src/`: older iOS cannot even parse the bundle. The build targets `safari14` and a test checks the bundle.
 
 ## Important Conventions
 

@@ -19,7 +19,9 @@ import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer, mtimesEqual, LEGACY_METADATA_KEY, type ContentCompareCache } from './sync-analyzer';
 import type { SyncAction, SyncPlan, SyncResult, ConflictResolution } from './sync-types';
-import { withRetry, classifyS3Error } from './error-handler';
+import { withRetry, classifyS3Error, retryDefaults } from './error-handler';
+import { logger } from './logger';
+import { canonicalPath } from './path-names';
 
 type ProgressCallback = (current: string, done: number, total: number) => void;
 
@@ -47,11 +49,15 @@ class ChangedSinceAnalysis extends Error {}
 
 const RETRY = (label: string, path: string) => ({
   maxRetries: 3,
-  baseDelay: 1000,
+  baseDelay: retryDefaults.baseDelay,
   onRetry: (attempt: number, err: any) => {
-    console.warn(`[QStorage Sync] Retry ${attempt}/3 for ${label} ${path}:`, err?.message);
+    logger.warn(`Retry ${attempt}/3 for ${label} ${path}:`, err?.message);
   },
 });
+
+/** Exact on-disk name and bucket key for an action (see path-names.ts). */
+const localPathOf = (a: { path: string; localPath?: string }) => a.localPath ?? a.path;
+const remotePathOf = (a: { path: string; remotePath?: string }) => a.remotePath ?? a.path;
 
 export class SyncEngine {
   private client: S3Client | null = null;
@@ -196,12 +202,15 @@ export class SyncEngine {
 
       let conflictResult: ConflictResult | null = null;
       if (resolutions && resolutions.length > 0) {
-        const stillConflicting = resolutions.filter(r => {
+        const stillConflicting: ConflictResolution[] = [];
+        for (const r of resolutions) {
           const now = freshByPath.get(r.path);
-          if (now && now.type === 'conflict') return true;
-          skipped.push({ path: r.path, reason: 'conflict changed since the preview; run Sync again' });
-          return false;
-        });
+          if (now && now.type === 'conflict') {
+            stillConflicting.push({ ...r, localPath: now.localPath, remotePath: now.remotePath });
+          } else {
+            skipped.push({ path: r.path, reason: 'conflict changed since the preview; run Sync again' });
+          }
+        }
         conflictResult = await this.executeConflictResolutionsUnlocked(stillConflicting, onProgress);
       }
 
@@ -214,6 +223,11 @@ export class SyncEngine {
     });
   }
 
+  /**
+   * Apply conflict choices directly. Resolutions without localPath/remotePath
+   * act on `path` as is; the UI goes through executePreviewed, which fills
+   * them in from a fresh analysis.
+   */
   executeConflictResolutions(resolutions: ConflictResolution[], onProgress?: ProgressCallback): Promise<ConflictResult> {
     return this.runExclusive(() => this.executeConflictResolutionsUnlocked(resolutions, onProgress));
   }
@@ -328,13 +342,20 @@ export class SyncEngine {
   }
 
   /** Upload a local file and return the metadata to record. */
-  private async uploadLocal(path: string): Promise<{ localMtime: number; size: number }> {
+  private async uploadLocal(localPath: string, remotePath: string): Promise<{ localMtime: number; size: number }> {
     const transferManager = this.requireTransfer();
-    const before = await this.localMtime(path);
-    if (before === null) throw new Error(`File not found: ${path}`);
-    const content = await this.adapter.readBinary(path);
-    await withRetry(() => transferManager.upload(path, content, before), RETRY('upload', path));
-    return { localMtime: before, size: content.byteLength };
+    const stat = await this.adapter.stat(localPath);
+    if (!stat || stat.type === 'folder') throw new Error(`File not found: ${localPath}`);
+    const content = await this.adapter.readBinary(localPath);
+    // A cloud placeholder (iCloud) or a file mid-write can read back shorter
+    // than its size. Uploading that would replace the note with a fragment.
+    if (typeof stat.size === 'number' && content.byteLength < stat.size) {
+      throw new ChangedSinceAnalysis(
+        `read ${content.byteLength} of ${stat.size} bytes (file still downloading or being written); will retry next sync`
+      );
+    }
+    await withRetry(() => transferManager.upload(remotePath, content, stat.mtime), RETRY('upload', remotePath));
+    return { localMtime: stat.mtime, size: content.byteLength };
   }
 
   /**
@@ -391,9 +412,10 @@ export class SyncEngine {
         await run();
       } catch (error: any) {
         if (error instanceof ChangedSinceAnalysis) {
+          logger.warn(`Skipped ${action.path}: ${error.message}`);
           result.skipped.push({ path: action.path, reason: error.message });
         } else {
-          console.error(`[QStorage Sync] ${action.type} failed for ${action.path}:`, error);
+          logger.error(`${action.type} failed for ${action.path}:`, error);
           result.errors.push({ path: action.path, error: classifyS3Error(error).message });
         }
       }
@@ -403,10 +425,10 @@ export class SyncEngine {
 
     // Uploads: never overwrite a remote copy that changed after analysis.
     await transferManager.executeWithConcurrency(plan.uploads.map(action => guarded(action, async () => {
-      if (!this.sameMtime(await this.currentRemoteMtime(action.path), action.remoteMtime)) {
+      if (!this.sameMtime(await this.currentRemoteMtime(remotePathOf(action)), action.remoteMtime)) {
         throw new ChangedSinceAnalysis('remote copy changed during sync; will re-check next sync');
       }
-      const { localMtime, size } = await this.uploadLocal(action.path);
+      const { localMtime, size } = await this.uploadLocal(localPathOf(action), remotePathOf(action));
       metadataManager.updateFileMetadata(action.path, {
         localMtime, remoteMtime: localMtime, syncedAt: Date.now(), size, hash: '',
       });
@@ -415,13 +437,14 @@ export class SyncEngine {
 
     // Downloads: never overwrite a local file edited after analysis.
     await transferManager.executeWithConcurrency(plan.downloads.map(action => guarded(action, async () => {
+      const remotePath = remotePathOf(action), localPath = localPathOf(action);
       const { content, remoteMtime } = await withRetry(
-        () => transferManager.downloadFile(action.path), RETRY('download', action.path)
+        () => transferManager.downloadFile(remotePath), RETRY('download', remotePath)
       );
-      if (!this.sameMtime(await this.localMtime(action.path), action.localMtime)) {
+      if (!this.sameMtime(await this.localMtime(localPath), action.localMtime)) {
         throw new ChangedSinceAnalysis('local file changed during sync; will re-check next sync');
       }
-      const localMtime = await this.writeLocal(action.path, content, remoteMtime);
+      const localMtime = await this.writeLocal(localPath, content, remoteMtime);
       metadataManager.updateFileMetadata(action.path, {
         localMtime, remoteMtime, syncedAt: Date.now(), size: content.byteLength, hash: '',
       });
@@ -431,15 +454,16 @@ export class SyncEngine {
     // Remote deletions: only if the file is still gone locally and unchanged remotely.
     for (const action of plan.deletions) {
       await guarded(action, async () => {
-        if ((await this.localMtime(action.path)) !== null) {
+        if ((await this.localMtime(localPathOf(action))) !== null) {
           throw new ChangedSinceAnalysis('file reappeared locally; kept');
         }
-        const remoteNow = await this.currentRemoteMtime(action.path);
+        const remotePath = remotePathOf(action);
+        const remoteNow = await this.currentRemoteMtime(remotePath);
         if (remoteNow !== null && !this.sameMtime(remoteNow, action.remoteMtime)) {
           throw new ChangedSinceAnalysis('remote copy changed during sync; kept');
         }
         if (remoteNow !== null) {
-          await withRetry(() => transferManager.trashRemote(action.path), RETRY('deletion', action.path));
+          await withRetry(() => transferManager.trashRemote(remotePath), RETRY('deletion', remotePath));
         }
         metadataManager.removeFileMetadata(action.path);
         result.deleted++;
@@ -449,15 +473,16 @@ export class SyncEngine {
     // Local deletions (deleted on another device): move to .trash, only if unchanged here.
     for (const action of plan.localDeletions) {
       await guarded(action, async () => {
-        const localNow = await this.localMtime(action.path);
+        const localPath = localPathOf(action);
+        const localNow = await this.localMtime(localPath);
         if (localNow !== null && !this.sameMtime(localNow, action.localMtime)) {
           throw new ChangedSinceAnalysis('local file changed during sync; kept');
         }
-        if ((await this.currentRemoteMtime(action.path)) !== null) {
+        if ((await this.currentRemoteMtime(remotePathOf(action))) !== null) {
           throw new ChangedSinceAnalysis('file reappeared remotely; kept');
         }
         if (localNow !== null) {
-          await this.trashLocal(action.path);
+          await this.trashLocal(localPath);
         }
         metadataManager.removeFileMetadata(action.path);
         result.trashedLocally++;
@@ -488,6 +513,7 @@ export class SyncEngine {
 
     for (const resolution of resolutions) {
       const path = resolution.path;
+      const localPath = localPathOf(resolution), remotePath = remotePathOf(resolution);
       onProgress?.(path, done, total);
       try {
         let choice = resolution.choice;
@@ -496,42 +522,45 @@ export class SyncEngine {
         }
 
         // Whatever gets overwritten must still be the version the user saw.
-        if (choice !== 'keep_remote' && !this.sameMtime(await this.currentRemoteMtime(path), resolution.remoteMtime)) {
+        if (choice !== 'keep_remote' && !this.sameMtime(await this.currentRemoteMtime(remotePath), resolution.remoteMtime)) {
           throw new ChangedSinceAnalysis('remote copy changed again; resolve it on the next sync');
         }
-        if (choice === 'keep_remote' && !this.sameMtime(await this.localMtime(path), resolution.localMtime)) {
+        if (choice === 'keep_remote' && !this.sameMtime(await this.localMtime(localPath), resolution.localMtime)) {
           throw new ChangedSinceAnalysis('local file changed again; resolve it on the next sync');
         }
 
         if (choice === 'keep_local') {
-          const { localMtime, size } = await this.uploadLocal(path);
+          const { localMtime, size } = await this.uploadLocal(localPath, remotePath);
           metadataManager.updateFileMetadata(path, { localMtime, remoteMtime: localMtime, syncedAt: Date.now(), size, hash: '' });
           result.uploaded++;
         } else if (choice === 'keep_remote') {
-          const { content, remoteMtime } = await withRetry(() => transferManager.downloadFile(path), RETRY('download', path));
-          const localMtime = await this.writeLocal(path, content, remoteMtime);
+          const { content, remoteMtime } = await withRetry(() => transferManager.downloadFile(remotePath), RETRY('download', remotePath));
+          const localMtime = await this.writeLocal(localPath, content, remoteMtime);
           metadataManager.updateFileMetadata(path, { localMtime, remoteMtime, syncedAt: Date.now(), size: content.byteLength, hash: '' });
           result.downloaded++;
         } else {
           // keep_both: save the remote version as a conflict copy, then push the local version.
-          const { content, remoteMtime } = await withRetry(() => transferManager.downloadFile(path), RETRY('download', path));
-          const conflictPath = this.generateConflictCopyPath(path);
-          const copyLocalMtime = await this.writeLocal(conflictPath, content, remoteMtime);
+          const { content, remoteMtime } = await withRetry(() => transferManager.downloadFile(remotePath), RETRY('download', remotePath));
+          // Next to the local file on disk; tracked and uploaded under its canonical name.
+          const conflictLocalPath = this.generateConflictCopyPath(localPath);
+          const conflictPath = canonicalPath(conflictLocalPath);
+          const copyLocalMtime = await this.writeLocal(conflictLocalPath, content, remoteMtime);
           await withRetry(() => transferManager.upload(conflictPath, content, copyLocalMtime), RETRY('upload', conflictPath));
           metadataManager.updateFileMetadata(conflictPath, {
             localMtime: copyLocalMtime, remoteMtime: copyLocalMtime, syncedAt: Date.now(), size: content.byteLength, hash: '',
           });
 
-          const { localMtime, size } = await this.uploadLocal(path);
+          const { localMtime, size } = await this.uploadLocal(localPath, remotePath);
           metadataManager.updateFileMetadata(path, { localMtime, remoteMtime: localMtime, syncedAt: Date.now(), size, hash: '' });
           result.conflictCopies++;
           result.uploaded++;
         }
       } catch (error: any) {
         if (error instanceof ChangedSinceAnalysis) {
+          logger.warn(`Skipped conflict ${path}: ${error.message}`);
           result.skipped.push({ path, reason: error.message });
         } else {
-          console.error(`[QStorage Sync] Conflict resolution failed for ${path}:`, error);
+          logger.error(`Conflict resolution failed for ${path}:`, error);
           result.errors.push({ path, error: classifyS3Error(error).message });
         }
       }

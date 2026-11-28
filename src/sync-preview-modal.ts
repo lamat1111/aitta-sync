@@ -11,6 +11,7 @@ import type QStorageSyncPlugin from './main';
 import type { SyncEngine } from './sync-engine';
 import type { SyncPlan, ConflictResolution } from './sync-types';
 import { ConflictResolutionModal } from './conflict-modal';
+import { logger } from './logger';
 
 const plural = (n: number, word: string) => `${n} ${word}${n !== 1 ? 's' : ''}`;
 
@@ -38,6 +39,8 @@ export class SyncPreviewModal extends Modal {
       const message = error?.message || 'Unknown error';
       contentEl.createDiv({ cls: 'qstorage-sync-error', text: `Analysis failed: ${message}` });
       new Notice(`Sync analysis failed: ${message}`);
+      logger.error('Sync analysis failed:', error);
+      this.plugin.recordSync('manual', `analysis failed: ${message}`);
       this.plugin.updateSyncStatus('error', 'Analysis failed');
       const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
       buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
@@ -53,7 +56,7 @@ export class SyncPreviewModal extends Modal {
         : 'Everything is up to date';
       containerEl.createDiv({ cls: 'qstorage-sync-summary', text });
       if (plan.unreadable.length > 0) {
-        this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, plan.unreadable.map(p => ({ path: p, reason: 'could not read file info; see developer console' })), false, true);
+        this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, this.unreadableItems(plan), false, true);
       }
       const buttons = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
       buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
@@ -76,7 +79,7 @@ export class SyncPreviewModal extends Modal {
     if (plan.conflicts.length > 0) this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, toItems(plan.conflicts), false, true);
     if (plan.deletions.length > 0) this.renderSection(containerEl, 'Delete from QStorage', plan.deletions.length, toItems(plan.deletions), false, plan.massDeletion);
     if (plan.localDeletions.length > 0) this.renderSection(containerEl, 'Move to .trash on this device', plan.localDeletions.length, toItems(plan.localDeletions), false, plan.massDeletion);
-    if (plan.unreadable.length > 0) this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, plan.unreadable.map(p => ({ path: p, reason: 'could not read file info; retried next sync' })), false, true);
+    if (plan.unreadable.length > 0) this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, this.unreadableItems(plan), false, true);
     if (plan.excludedCount > 0) this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
     if (plan.unchanged.length > 0) this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, toItems(plan.unchanged), true);
 
@@ -102,6 +105,15 @@ export class SyncPreviewModal extends Modal {
       });
       containerEl.insertBefore(warning, buttons);
     }
+  }
+
+  private unreadableItems(plan: SyncPlan): Array<{ path: string; reason: string }> {
+    return plan.unreadable.map(p => ({
+      path: p,
+      reason: plan.duplicateNames.includes(p)
+        ? 'this name exists twice in different Unicode forms; rename one of them'
+        : 'could not read file info; retried next sync',
+    }));
   }
 
   private renderSection(
@@ -176,11 +188,13 @@ export class SyncPreviewModal extends Modal {
       const skipped = [...result.skipped, ...(conflictResult?.skipped ?? [])];
       if (skipped.length > 0) message += ` (${skipped.length} skipped: changed during sync, run Sync again)`;
       if (errors.length > 0) message += ` (${plural(errors.length, 'error')})`;
-      for (const e of errors) console.error(`[QStorage Sync] ${e.path}: ${e.error}`);
-      for (const s of skipped) console.warn(`[QStorage Sync] skipped ${s.path}: ${s.reason}`);
+      for (const e of errors) logger.error(`${e.path}: ${e.error}`);
+      for (const s of skipped) logger.warn(`skipped ${s.path}: ${s.reason}`);
 
       if (result.unreadable.length > 0) message += ` (${plural(result.unreadable.length, 'file')} could not be checked)`;
       new Notice(message, 8000);
+      logger.info(message);
+      this.plugin.recordSync('manual', message);
 
       // Only a complete sync counts as "Synced" and may lift an auto-pause.
       if (errors.length > 0) {
@@ -201,6 +215,8 @@ export class SyncPreviewModal extends Modal {
       }
     } catch (error: any) {
       new Notice(`Sync failed: ${error?.message || 'Unknown error'}`);
+      logger.error('Sync failed:', error);
+      this.plugin.recordSync('manual', `failed: ${error?.message || 'Unknown error'}`);
       this.plugin.updateSyncStatus('error', error?.message || 'Sync failed');
       this.renderProblems('Sync failed', [{ path: '(whole sync)', error: error?.message || 'Unknown error' }], [], []);
       return;

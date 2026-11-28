@@ -175,3 +175,9 @@
 .qstorage-sync-mass-deletion p {
   margin: 0 0 8px 0;
 }
+
+.qstorage-diagnostic-report {
+  width: 100%;
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+}

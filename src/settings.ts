@@ -2,6 +2,8 @@ import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import type QStorageSyncPlugin from './main';
 import { testConnection } from './qstorage-client';
 import { ExclusionEngine } from './exclusion';
+import { logger } from './logger';
+import { copyDiagnosticReport } from './diagnostic-ui';
 
 export interface QStorageSyncSettings {
   accessKeyId: string;
@@ -421,8 +423,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
 
                 if (failed.length > 0) {
                   // Keep the button so the user can retry the failed files.
-                  for (const f of failed) console.error(`[QStorage Sync] Migration failed for ${f.key}: ${f.error}`);
-                  new Notice(`Migration: ${copied} files copied, ${failed.length} failed. See the developer console, then retry.`, 10000);
+                  for (const f of failed) logger.error(`Migration failed for ${f.key}: ${f.error}`);
+                  new Notice(`Migration: ${copied} files copied, ${failed.length} failed. Retry, or copy the diagnostic report for details.`, 10000);
                   button.setButtonText('Retry migration');
                   button.setDisabled(false);
                   return;
@@ -443,5 +445,17 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
         );
       }
     }
+
+    new Setting(containerEl).setName('Troubleshooting').setHeading();
+    new Setting(containerEl)
+      .setName('Copy diagnostic report')
+      .setDesc('Copies the plugin and Obsidian versions, platform, a settings summary, the last sync result and recent log lines, for a bug report. Keys, the bucket name and the prefix are removed; file names from the log are included, so read it before posting it publicly.')
+      .addButton((button) =>
+        button
+          .setButtonText('Copy diagnostic report')
+          .onClick(() => {
+            void copyDiagnosticReport(this.app, this.plugin);
+          })
+      );
   }
 }

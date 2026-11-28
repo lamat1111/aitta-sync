@@ -712,10 +712,11 @@ If conflicts exist, clicking "Proceed" opens:
 - Large file uploads (multipart tested but may be slower)
 
 **Known considerations:**
-- WebView environment (not full Node.js)
-- AWS SDK v3 works in browser environment
+- WebView environment (not full Node.js); all requests go through Obsidian's own networking
 - Multipart upload may be slower on mobile networks
-- Background sync may be limited by OS
+- Background sync may be limited by OS; auto-sync runs again when Obsidian returns to the foreground or the network comes back
+- File names with accents are matched however the device spells them (iOS and macOS can store "é" as two characters), so a note never becomes two
+- iCloud vaults: notes that are not downloaded yet are reported as "could not be checked" and are never deleted or uploaded empty
 
 **Recommendation:**
 - Test with small vault first
@@ -958,17 +959,14 @@ If conflicts exist, clicking "Proceed" opens:
 
 **Before reporting:**
 1. Check troubleshooting section
-2. Test with "Force Full Sync"
-3. Verify credentials in QConsole
-4. Check Developer Console for errors
+2. Verify credentials in QConsole
 
 **Include in bug report:**
-1. Plugin version (from manifest.json)
-2. Obsidian version
-3. Operating system
-4. Steps to reproduce
-5. Console error output (if any)
-6. Expected vs actual behavior
+1. The diagnostic report: **Settings, QStorage Sync, Troubleshooting, Copy diagnostic report**. It contains the plugin and Obsidian versions, the platform, a settings summary, the last sync result and the recent log. Keys, the bucket name and the prefix are removed; file names from the log are included, so read it before posting.
+2. Steps to reproduce
+3. Expected vs actual behavior
+
+Beta testers: see the [beta test checklist](beta-testing.md).
 
 ## Changelog
 

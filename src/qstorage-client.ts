@@ -3,9 +3,19 @@ import { S3Client, ListObjectsV2Command } from '@aws-sdk/client-s3';
 const QSTORAGE_ENDPOINT = 'https://qstorage.quilibrium.com';
 const QSTORAGE_REGION = 'q-world-1';
 
-interface CreateClientParams {
+export interface QStorageCredentials {
   accessKeyId: string;
   secretAccessKey: string;
+}
+
+/**
+ * Normalize a bucket prefix: trimmed, no leading slash, exactly one trailing
+ * slash ("vault" -> "vault/"), or '' for the bucket root. Without this,
+ * "vault" + "note.md" became the key "vaultnote.md".
+ */
+export function normalizeBucketPrefix(prefix: string): string {
+  const trimmed = (prefix || '').trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  return trimmed === '' ? '' : `${trimmed}/`;
 }
 
 interface TestConnectionParams {
@@ -23,7 +33,7 @@ interface TestConnectionResult {
 /**
  * Create a configured S3Client for QStorage
  */
-export function createQStorageClient(params: CreateClientParams): S3Client {
+export function createQStorageClient(params: QStorageCredentials): S3Client {
   return new S3Client({
     endpoint: QSTORAGE_ENDPOINT,
     region: QSTORAGE_REGION,
@@ -43,15 +53,15 @@ export async function testConnection(
   params: TestConnectionParams
 ): Promise<TestConnectionResult> {
   const client = createQStorageClient({
-    accessKeyId: params.accessKeyId,
-    secretAccessKey: params.secretAccessKey,
+    accessKeyId: params.accessKeyId.trim(),
+    secretAccessKey: params.secretAccessKey.trim(),
   });
 
   try {
     // Use ListObjectsV2 to test bucket access
     const command = new ListObjectsV2Command({
-      Bucket: params.bucketName,
-      Prefix: params.bucketPrefix,
+      Bucket: params.bucketName.trim(),
+      Prefix: normalizeBucketPrefix(params.bucketPrefix),
       MaxKeys: 1,
     });
 

@@ -12,6 +12,7 @@ export interface QStorageSyncSettings {
   previousBucketPrefix: string;  // Tracks old prefix for migration
   autoSyncEnabled: boolean;
   autoSyncPaused: boolean;
+  pullIntervalMinutes: number;  // 0 = only sync on local changes
 }
 
 export const DEFAULT_SETTINGS: QStorageSyncSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   previousBucketPrefix: '',
   autoSyncEnabled: false,
   autoSyncPaused: false,
+  pullIntervalMinutes: 5,
 };
 
 export class QStorageSyncSettingTab extends PluginSettingTab {
@@ -31,6 +33,29 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
   constructor(app: App, plugin: QStorageSyncPlugin) {
     super(app, plugin);
     this.plugin = plugin;
+  }
+
+  hide(): void {
+    // Apply connection changes the user typed but did not leave the field for.
+    void this.plugin.flushReinitialize();
+  }
+
+  /** Re-render once the engine is rebuilt, unless the user is typing in a field. */
+  private refreshIfIdle(): void {
+    const active = document.activeElement;
+    const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+    if (typing && this.containerEl.contains(active)) return;
+    this.display();
+  }
+
+  /**
+   * Connection fields: save on every keystroke, rebuild the engine after a
+   * short pause, and apply immediately when the field loses focus.
+   */
+  private bindConnectionField(inputEl: HTMLInputElement | HTMLTextAreaElement): void {
+    inputEl.addEventListener('change', () => {
+      void this.plugin.flushReinitialize().then(() => this.refreshIfIdle());
+    });
   }
 
   display(): void {
@@ -80,7 +105,9 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.accessKeyId = value;
             await this.plugin.saveSettings();
+            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
           })
+          .then((t) => this.bindConnectionField(t.inputEl))
       );
 
     // Secret Access Key
@@ -94,7 +121,9 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.secretAccessKey = value;
             await this.plugin.saveSettings();
+            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
           });
+        this.bindConnectionField(text.inputEl);
         // Mask the password field
         text.inputEl.type = 'password';
       });
@@ -110,33 +139,27 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.bucketName = value;
             await this.plugin.saveSettings();
+            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
           })
+          .then((t) => this.bindConnectionField(t.inputEl))
       );
 
     // Bucket Prefix
     new Setting(containerEl)
       .setName('Bucket Prefix')
-      .setDesc('Optional: organize multiple vaults in one bucket. Include trailing slash.')
+      .setDesc('Optional: keep several vaults in one bucket, e.g. "my-vault". A trailing slash is added automatically.')
       .addText((text) =>
         text
           .setPlaceholder('vault-name/')
           .setValue(this.plugin.settings.bucketPrefix)
           .onChange(async (value) => {
-            // Track old prefix for migration
-            const currentPrefix = this.plugin.settings.bucketPrefix;
-            if (currentPrefix !== '' && currentPrefix !== value) {
-              this.plugin.settings.previousBucketPrefix = currentPrefix;
-            }
-
+            // The plugin records the prefix the engine was using as previousBucketPrefix
+            // when it rebuilds the engine, so half-typed values never become the migration source.
             this.plugin.settings.bucketPrefix = value;
             await this.plugin.saveSettings();
-
-            // Reinitialize sync engine with new prefix
-            await this.plugin.reinitializeSyncEngine();
-
-            // Refresh settings display to show migration button if needed
-            this.display();
+            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
           })
+          .then((t) => this.bindConnectionField(t.inputEl))
       );
 
     // Test Connection button with result display
@@ -199,7 +222,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
     );
 
     // Sync Now button (only shown if credentials configured)
-    if (this.plugin.settings.accessKeyId && this.plugin.settings.secretAccessKey && this.plugin.settings.bucketName) {
+    if (this.plugin.isConfigured()) {
       new Setting(containerEl)
         .setName('Sync Now')
         .setDesc('Analyze and sync vault with QStorage')
@@ -234,7 +257,9 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.excludePatterns = value;
             await this.plugin.saveSettings();
+            this.plugin.scheduleReinitialize();
           });
+        this.bindConnectionField(text.inputEl);
 
         // Set text area size
         text.inputEl.rows = 5;
@@ -257,14 +282,14 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
       });
 
     // Auto-Sync section (only show if credentials configured)
-    if (this.plugin.settings.accessKeyId && this.plugin.settings.secretAccessKey && this.plugin.settings.bucketName) {
+    if (this.plugin.isConfigured()) {
       containerEl.createDiv({ cls: 'setting-item-separator' });
       containerEl.createEl('h3', { text: 'Auto-Sync' });
 
       // Auto-Sync toggle
       new Setting(containerEl)
         .setName('Enable Auto-Sync')
-        .setDesc('Automatically sync when files are created, modified, deleted, or renamed. Disabled by default.')
+        .setDesc('Sync automatically when Obsidian starts, when files change, and at a regular interval. Pauses instead of syncing when there are conflicts or many deletions. Disabled by default.')
         .addToggle((toggle) =>
           toggle
             .setValue(this.plugin.settings.autoSyncEnabled)
@@ -286,8 +311,22 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
             })
         );
 
-      // Pause/Resume button (only show if auto-sync is enabled)
+      // Interval and Pause/Resume (only show if auto-sync is enabled)
       if (this.plugin.settings.autoSyncEnabled) {
+        new Setting(containerEl)
+          .setName('Check for changes from other devices')
+          .setDesc('How often auto-sync looks for changes made elsewhere, even when you are not editing.')
+          .addDropdown((dropdown) =>
+            dropdown
+              .addOptions({ '1': 'Every minute', '5': 'Every 5 minutes', '15': 'Every 15 minutes', '60': 'Every hour', '0': 'Never (only on local changes)' })
+              .setValue(String(this.plugin.settings.pullIntervalMinutes))
+              .onChange(async (value) => {
+                this.plugin.settings.pullIntervalMinutes = Number(value);
+                await this.plugin.saveSettings();
+                this.plugin.autoSyncManager?.setPollInterval(Number(value));
+              })
+          );
+
         const isPaused = this.plugin.autoSyncManager?.isPaused() ?? this.plugin.settings.autoSyncPaused;
 
         new Setting(containerEl)
@@ -392,21 +431,29 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
                 const oldPrefix = this.plugin.settings.previousBucketPrefix;
                 const newPrefix = this.plugin.settings.bucketPrefix;
 
-                // Migrate with progress updates
-                const fileCount = await this.plugin.syncEngine!.migratePrefix(
+                const engine = this.plugin.syncEngine!;
+                if (engine.getPrefix() !== newPrefix) {
+                  throw new Error('Settings are still being applied, try again in a moment');
+                }
+                const { copied, failed } = await engine.migratePrefix(
                   oldPrefix,
-                  newPrefix,
                   (_current: string, done: number, total: number) => {
                     button.setButtonText(`Migrating... (${done} / ${total})`);
                   }
                 );
 
-                // Success - clear previous prefix and save
+                if (failed.length > 0) {
+                  // Keep the button so the user can retry the failed files.
+                  for (const f of failed) console.error(`[QStorage Sync] Migration failed for ${f.key}: ${f.error}`);
+                  new Notice(`Migration: ${copied} files copied, ${failed.length} failed. See the developer console, then retry.`, 10000);
+                  button.setButtonText('Retry migration');
+                  button.setDisabled(false);
+                  return;
+                }
+
                 this.plugin.settings.previousBucketPrefix = '';
                 await this.plugin.saveSettings();
-
-                // Show success notification (ADVN-07)
-                new Notice(`Migration complete: ${fileCount} files copied`);
+                new Notice(`Migration complete: ${copied} files copied`); // ADVN-07
 
                 // Re-render settings to hide migration button
                 this.display();

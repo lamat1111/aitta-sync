@@ -1,8 +1,9 @@
 /**
  * Sync Analyzer
  *
- * Implements the core sync analysis algorithm that compares local vault files,
- * remote QStorage files, and sync metadata to produce a comprehensive sync plan.
+ * Compares local vault files, remote QStorage files, and this device's sync
+ * metadata (the state of each file at its last successful sync) to produce a
+ * SyncPlan.
  *
  * Coverage:
  * - SYNC-01: Files with matching mtimes marked unchanged
@@ -13,16 +14,27 @@
  * - SYNC-06: New remote files queued for download
  * - SYNC-07: Deleted local files trigger remote deletion
  * - SYNC-08: File renames handled as delete old + upload new (automatic)
+ *
+ * Deletions only propagate when the other side is unchanged since the last
+ * sync; an edit always wins over a deletion.
+ *
+ * Without sync history (new device, Force Full Sync, new prefix), a file that
+ * exists on both sides is never overwritten blindly: identical content is
+ * recorded as in sync, differing content becomes a conflict.
  */
 
 import type { Vault } from 'obsidian';
 import type { FileTransferManager } from './file-transfer';
 import type { SyncMetadataManager } from './sync-metadata';
 import type { ExclusionEngine } from './exclusion';
-import type { SyncPlan, SyncAction } from './sync-types';
+import type { FileMetadata, SyncPlan, SyncAction } from './sync-types';
+import { withRetry } from './error-handler';
 
-// Tolerance for mtime comparison (1 second)
-const MTIME_TOLERANCE_MS = 1000;
+// Tolerance for mtime comparison (filesystem rounding)
+export const MTIME_TOLERANCE_MS = 1000;
+
+// Metadata backup written by v1.0. No longer used, but old objects may exist.
+export const LEGACY_METADATA_KEY = '.sync-metadata.json';
 
 interface LocalFileInfo {
   mtime: number;
@@ -34,383 +46,281 @@ interface RemoteFileInfo {
   size: number;
 }
 
+export function mtimesEqual(a: number, b: number): boolean {
+  return Math.abs(a - b) <= MTIME_TOLERANCE_MS;
+}
+
 /**
- * SyncAnalyzer - Analyzes sync state and produces sync plan
- *
- * Compares three sources of truth:
- * 1. Local vault files (via Obsidian Vault API)
- * 2. Remote QStorage files (via FileTransferManager)
- * 3. Sync metadata (last known state via SyncMetadataManager)
- *
- * Produces a SyncPlan with categorized actions.
+ * Decide whether a plan's deletions look like an accident (empty vault, emptied
+ * bucket, a large share of the vault) rather than normal housekeeping.
  */
+export function isMassDeletion(
+  deletionCount: number,
+  trackedFileCount: number,
+  localFileCount: number,
+  remoteFileCount: number
+): boolean {
+  if (deletionCount === 0) return false;
+  if (localFileCount === 0 || remoteFileCount === 0) return true;
+  if (deletionCount > 50) return true;
+  return deletionCount >= 5 && deletionCount >= trackedFileCount * 0.25;
+}
+
+// Byte comparison holds both copies in memory; larger files are not compared.
+export const MAX_COMPARE_BYTES = 10 * 1024 * 1024;
+
+/** Comparison result: identical, different, or too large to compare. */
+export type ContentMatch = boolean | 'too-large';
+
+/** Remembers comparisons across analyses, keyed by path + size + both mtimes. */
+export type ContentCompareCache = Map<string, ContentMatch>;
+
 export class SyncAnalyzer {
-  private vault: Vault;
-  private transferManager: FileTransferManager;
-  private metadataManager: SyncMetadataManager;
-  private exclusionEngine: ExclusionEngine;
-
   constructor(
-    vault: Vault,
-    transferManager: FileTransferManager,
-    metadataManager: SyncMetadataManager,
-    exclusionEngine: ExclusionEngine
-  ) {
-    this.vault = vault;
-    this.transferManager = transferManager;
-    this.metadataManager = metadataManager;
-    this.exclusionEngine = exclusionEngine;
-  }
+    private vault: Vault,
+    private transferManager: FileTransferManager,
+    private metadataManager: SyncMetadataManager,
+    private exclusionEngine: ExclusionEngine,
+    private compareCache: ContentCompareCache = new Map()
+  ) {}
 
-  /**
-   * Analyze sync state and produce sync plan
-   *
-   * Algorithm:
-   * 1. Gather local files from vault
-   * 2. Gather remote files from QStorage
-   * 3. Load sync metadata
-   * 4. Compare and classify each file
-   * 5. Return comprehensive sync plan
-   */
   async analyze(): Promise<SyncPlan> {
-    // Step 1: Gather local files
-    const localFiles = await this.gatherLocalFiles();
-
-    // Step 2: Gather remote files
+    const { files: localFiles, unreadable: localUnreadable } = await this.gatherLocalFiles();
     const remoteFiles = await this.gatherRemoteFiles();
-
-    // Step 3: Load sync metadata
     const syncState = this.metadataManager.getState();
 
-    // Step 4: Build union of all paths
-    const allPaths = new Set<string>();
-    for (const path of localFiles.keys()) {
-      allPaths.add(path);
-    }
-    for (const path of remoteFiles.keys()) {
-      allPaths.add(path);
-    }
-    for (const path of Object.keys(syncState.files)) {
-      allPaths.add(path);
-    }
+    const allPaths = new Set<string>([
+      ...localFiles.keys(),
+      ...remoteFiles.keys(),
+      ...Object.keys(syncState.files).filter(p => !this.exclusionEngine.isExcluded(p)),
+    ]);
 
-    // Step 5: Classify each file
-    const uploads: SyncAction[] = [];
-    const downloads: SyncAction[] = [];
-    const deletions: SyncAction[] = [];
-    const conflicts: SyncAction[] = [];
-    const unchanged: SyncAction[] = [];
+    // Remote mtime is needed whenever there is something to compare it with.
+    const pathsNeedingRemoteMtime = new Set([...allPaths].filter(
+      p => remoteFiles.has(p) && (localFiles.has(p) || syncState.files[p] !== undefined)
+    ));
+    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime]);
 
-    // Collect paths that need remote mtime lookup
-    const pathsNeedingRemoteMtime: string[] = [];
+    // No history, both sides present, same size, different mtimes: compare bytes.
+    const contentChecks = [...allPaths].filter(p => {
+      const local = localFiles.get(p), remote = remoteFiles.get(p), r = remoteMtimes.get(p);
+      return !syncState.files[p] && local !== undefined && remote !== undefined && r !== undefined
+        && local.size === remote.size && !mtimesEqual(local.mtime, r);
+    });
+    const sameContent = await this.compareContents(contentChecks, localFiles, remoteMtimes);
+
+    const plan: SyncPlan = {
+      uploads: [],
+      downloads: [],
+      deletions: [],
+      localDeletions: [],
+      conflicts: [],
+      unchanged: [],
+      staleMetadata: [],
+      unreadable: [],
+      excludedCount: 0,
+      localFileCount: localFiles.size,
+      remoteFileCount: remoteFiles.size,
+      trackedFileCount: Object.keys(syncState.files).length,
+      massDeletion: false,
+    };
+
     for (const path of allPaths) {
-      const hasLocal = localFiles.has(path);
-      const hasRemote = remoteFiles.has(path);
-      if (hasLocal && hasRemote) {
-        pathsNeedingRemoteMtime.push(path);
+      // A file that could not be stat'ed is not "missing": never turn it into a deletion.
+      if (localUnreadable.has(path)) {
+        plan.unreadable.push(path);
+        continue;
       }
-    }
 
-    // Batch fetch remote mtimes (optimization for SYNC-10)
-    const remoteMtimes = await this.getRemoteMtimes(pathsNeedingRemoteMtime);
-
-    // Classify each file
-    for (const path of allPaths) {
-      const hasLocal = localFiles.has(path);
-      const hasRemote = remoteFiles.has(path);
+      const local = localFiles.get(path) ?? null;
+      const remote = remoteFiles.get(path) ?? null;
       const metadata = syncState.files[path];
 
-      const action = this.classifyFile(
-        path,
-        hasLocal ? localFiles.get(path)! : null,
-        hasRemote ? remoteFiles.get(path)! : null,
-        hasRemote ? remoteMtimes.get(path) : undefined,
-        metadata
-      );
+      if (!local && !remote) {
+        plan.staleMetadata.push(path);
+        continue;
+      }
 
-      if (action) {
-        switch (action.type) {
-          case 'upload':
-            uploads.push(action);
-            break;
-          case 'download':
-            downloads.push(action);
-            break;
-          case 'delete_remote':
-            deletions.push(action);
-            break;
-          case 'conflict':
-            conflicts.push(action);
-            break;
-          case 'unchanged':
-            unchanged.push(action);
-            break;
+      let remoteMtime: number | null = null;
+      if (remote) {
+        const known = remoteMtimes.get(path);
+        if (known === undefined && pathsNeedingRemoteMtime.has(path)) {
+          // Could not read the remote mtime: never guess, leave the file alone.
+          plan.unreadable.push(path);
+          continue;
         }
+        remoteMtime = known ?? remote.lastModified.getTime();
+      }
+
+      const action = this.classifyFile(path, local, remote, remoteMtime, metadata, sameContent.get(path));
+      if (action.type === 'unchanged' && action.reason.startsWith('skipped:')) {
+        plan.unreadable.push(path);
+        continue;
+      }
+      switch (action.type) {
+        case 'upload': plan.uploads.push(action); break;
+        case 'download': plan.downloads.push(action); break;
+        case 'delete_remote': plan.deletions.push(action); break;
+        case 'delete_local': plan.localDeletions.push(action); break;
+        case 'conflict': plan.conflicts.push(action); break;
+        case 'unchanged': plan.unchanged.push(action); break;
       }
     }
 
-    // Count excluded files
     const allVaultFiles = this.vault.getFiles().map(f => f.path);
-    const excludedCount = this.exclusionEngine.getExcludedCount(allVaultFiles);
+    plan.excludedCount = this.exclusionEngine.getExcludedCount(allVaultFiles);
+    plan.massDeletion = isMassDeletion(
+      plan.deletions.length + plan.localDeletions.length,
+      plan.trackedFileCount,
+      plan.localFileCount,
+      plan.remoteFileCount
+    );
 
-    return {
-      uploads,
-      downloads,
-      deletions,
-      conflicts,
-      unchanged,
-      excludedCount,
-    };
+    return plan;
   }
 
-  /**
-   * Gather local files from vault
-   *
-   * Returns Map of path -> { mtime, size }
-   * Filters out excluded files.
-   */
-  private async gatherLocalFiles(): Promise<Map<string, LocalFileInfo>> {
-    const localFiles = new Map<string, LocalFileInfo>();
-
-    const files = this.vault.getFiles();
-    for (const file of files) {
-      const path = file.path;
-
-      // Filter excluded files
-      if (this.exclusionEngine.isExcluded(path)) {
-        continue;
+  private async gatherLocalFiles(): Promise<{ files: Map<string, LocalFileInfo>; unreadable: Set<string> }> {
+    const files = new Map<string, LocalFileInfo>();
+    const unreadable = new Set<string>();
+    for (const file of this.vault.getFiles()) {
+      if (this.exclusionEngine.isExcluded(file.path)) continue;
+      let stat = null;
+      try {
+        stat = await this.vault.adapter.stat(file.path);
+      } catch (error) {
+        console.warn(`[QStorage Sync] Could not stat ${file.path}:`, error);
       }
-
-      const stat = await this.vault.adapter.stat(path);
       if (!stat) {
+        unreadable.add(file.path);
         continue;
       }
-
-      localFiles.set(path, {
-        mtime: stat.mtime,
-        size: stat.size,
-      });
+      files.set(file.path, { mtime: stat.mtime, size: stat.size });
     }
-
-    return localFiles;
+    return { files, unreadable };
   }
 
-  /**
-   * Gather remote files from QStorage
-   *
-   * Returns Map of path -> { lastModified, size }
-   * Filters out excluded files and .sync-metadata.json.
-   */
+  /** For each path, whether local and remote bytes are identical (absent = could not compare). */
+  private async compareContents(
+    paths: string[],
+    localFiles: Map<string, LocalFileInfo>,
+    remoteMtimes: Map<string, number>
+  ): Promise<Map<string, ContentMatch>> {
+    const result = new Map<string, ContentMatch>();
+    const tasks = paths.map(path => async () => {
+      const local = localFiles.get(path)!;
+      const key = `${path}|${local.size}|${local.mtime}|${remoteMtimes.get(path)}`;
+      const cached = this.compareCache.get(key);
+      if (cached !== undefined) {
+        result.set(path, cached);
+        return;
+      }
+      if (local.size > MAX_COMPARE_BYTES) {
+        result.set(path, 'too-large');
+        return;
+      }
+      try {
+        const localBytes = new Uint8Array(await this.vault.adapter.readBinary(path));
+        const { content } = await withRetry(() => this.transferManager.downloadFile(path));
+        const remoteBytes = new Uint8Array(content);
+        const same = localBytes.length === remoteBytes.length && localBytes.every((b, i) => b === remoteBytes[i]);
+        this.compareCache.set(key, same);
+        result.set(path, same);
+      } catch (error) {
+        console.warn(`[QStorage Sync] Could not compare ${path}:`, error);
+      }
+    });
+    await this.transferManager.executeWithConcurrency(tasks, 3);
+    return result;
+  }
+
   private async gatherRemoteFiles(): Promise<Map<string, RemoteFileInfo>> {
     const remoteFiles = new Map<string, RemoteFileInfo>();
-
-    const files = await this.transferManager.listRemoteFiles();
+    const files = await withRetry(() => this.transferManager.listRemoteFiles());
     for (const file of files) {
       const path = file.key;
-
-      // Filter excluded files
-      if (this.exclusionEngine.isExcluded(path)) {
-        continue;
-      }
-
-      // Filter out sync metadata backup file
-      if (path === '.sync-metadata.json') {
-        continue;
-      }
-
-      remoteFiles.set(path, {
-        lastModified: file.lastModified,
-        size: file.size,
-      });
+      // Skip folder markers (created by some S3 consoles) and the legacy backup.
+      if (path === '' || path.endsWith('/') || path === LEGACY_METADATA_KEY) continue;
+      if (this.exclusionEngine.isExcluded(path)) continue;
+      remoteFiles.set(path, { lastModified: file.lastModified, size: file.size });
     }
-
     return remoteFiles;
   }
 
-  /**
-   * Batch fetch remote mtimes using HeadObject
-   *
-   * Optimization: Uses concurrent requests with limit to avoid overwhelming QStorage.
-   * Only called for files that need mtime comparison (both exist locally and remotely).
-   */
   private async getRemoteMtimes(paths: string[]): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
-
-    if (paths.length === 0) {
-      return mtimes;
-    }
-
-    // Create tasks for batched HeadObject calls
     const tasks = paths.map(path => async () => {
       try {
-        const result = await this.transferManager.headFile(path);
-        if (result) {
-          mtimes.set(path, result.remoteMtime);
-        }
+        const result = await withRetry(() => this.transferManager.headFile(path));
+        if (result) mtimes.set(path, result.remoteMtime);
       } catch (error) {
-        // If head fails, skip this file (will be handled as having no remote mtime)
-        console.warn(`Failed to get remote mtime for ${path}:`, error);
+        console.warn(`[QStorage Sync] Failed to get remote mtime for ${path}:`, error);
       }
     });
-
-    // Execute with concurrency limit (3 concurrent requests)
     await this.transferManager.executeWithConcurrency(tasks, 3);
-
     return mtimes;
   }
 
-  /**
-   * Classify a single file into sync action
-   *
-   * Implements the decision tree for SYNC-01 through SYNC-08.
-   */
   private classifyFile(
     path: string,
     local: LocalFileInfo | null,
     remote: RemoteFileInfo | null,
-    remoteMtime: number | undefined,
-    metadata: any
-  ): SyncAction | null {
-    const hasLocal = local !== null;
-    const hasRemote = remote !== null;
-    const hasMetadata = metadata !== undefined;
+    remoteMtime: number | null,
+    metadata: FileMetadata | undefined,
+    sameContent: ContentMatch | undefined
+  ): SyncAction {
+    const localMtime = local ? local.mtime : null;
+    const base = { path, localMtime, remoteMtime };
 
-    // Case a: New local file (SYNC-05)
-    if (hasLocal && !hasRemote && !hasMetadata) {
-      return {
-        type: 'upload',
-        path,
-        localMtime: local!.mtime,
-        size: local!.size,
-        reason: 'new local file',
-      };
-    }
-
-    // Case b: New remote file (SYNC-06)
-    if (!hasLocal && hasRemote && !hasMetadata) {
-      return {
-        type: 'download',
-        path,
-        remoteMtime: remoteMtime || 0,
-        size: remote!.size,
-        reason: 'new remote file',
-      };
-    }
-
-    // Case c: Deleted locally (SYNC-07)
-    if (!hasLocal && hasRemote && hasMetadata) {
-      return {
-        type: 'delete_remote',
-        path,
-        reason: 'deleted locally',
-      };
-    }
-
-    // Case d: Deleted remotely (re-upload local file for safety)
-    if (hasLocal && !hasRemote && hasMetadata) {
-      return {
-        type: 'upload',
-        path,
-        localMtime: local!.mtime,
-        size: local!.size,
-        reason: 're-uploading — file was removed from remote',
-      };
-    }
-
-    // Case e: Both exist, check mtimes (SYNC-01, SYNC-02, SYNC-03, SYNC-04)
-    if (hasLocal && hasRemote) {
-      const localMtime = local!.mtime;
-      const remoteFileMtime = remoteMtime || 0;
-
-      if (hasMetadata) {
-        // Have metadata: use three-way comparison
-        const metaLocalMtime = metadata.localMtime;
-        const metaRemoteMtime = metadata.remoteMtime;
-
-        const localChanged = !this.mtimesEqual(localMtime, metaLocalMtime);
-        const remoteChanged = !this.mtimesEqual(remoteFileMtime, metaRemoteMtime);
-
-        if (localChanged && remoteChanged) {
-          // SYNC-04: Both changed since last sync (conflict)
-          return {
-            type: 'conflict',
-            path,
-            localMtime,
-            remoteMtime: remoteFileMtime,
-            size: local!.size,
-            reason: 'both local and remote changed since last sync',
-          };
-        } else if (localChanged) {
-          // SYNC-02: Only local changed
-          return {
-            type: 'upload',
-            path,
-            localMtime,
-            size: local!.size,
-            reason: 'local file newer',
-          };
-        } else if (remoteChanged) {
-          // SYNC-03: Only remote changed
-          return {
-            type: 'download',
-            path,
-            remoteMtime: remoteFileMtime,
-            size: remote!.size,
-            reason: 'remote file newer',
-          };
-        } else {
-          // SYNC-01: Unchanged
-          return {
-            type: 'unchanged',
-            path,
-            localMtime,
-            remoteMtime: remoteFileMtime,
-            size: local!.size,
-            reason: 'no changes since last sync',
-          };
-        }
-      } else {
-        // No metadata: compare local vs remote mtimes directly
-        if (localMtime > remoteFileMtime + MTIME_TOLERANCE_MS) {
-          return {
-            type: 'upload',
-            path,
-            localMtime,
-            size: local!.size,
-            reason: 'local file newer (no prior sync)',
-          };
-        } else if (remoteFileMtime > localMtime + MTIME_TOLERANCE_MS) {
-          return {
-            type: 'download',
-            path,
-            remoteMtime: remoteFileMtime,
-            size: remote!.size,
-            reason: 'remote file newer (no prior sync)',
-          };
-        } else {
-          return {
-            type: 'unchanged',
-            path,
-            localMtime,
-            remoteMtime: remoteFileMtime,
-            size: local!.size,
-            reason: 'mtimes match (no prior sync)',
-          };
-        }
+    // No metadata: this device never synced this file.
+    if (!metadata) {
+      if (local && !remote) {
+        return { ...base, type: 'upload', size: local.size, reason: 'new local file' };
       }
+      if (!local && remote) {
+        return { ...base, type: 'download', size: remote.size, reason: 'new remote file' };
+      }
+      // Both exist, no history. Same size and mtime, or identical bytes: in sync.
+      // Anything else could be unsynced edits on either side: ask, never overwrite.
+      const sameSize = local!.size === remote!.size;
+      if ((sameSize && mtimesEqual(localMtime!, remoteMtime!)) || sameContent === true) {
+        return { ...base, type: 'unchanged', size: local!.size, reason: 'identical on both sides (no prior sync)', untracked: true };
+      }
+      if (sameSize && sameContent === undefined) {
+        return { ...base, type: 'unchanged', size: local!.size, reason: 'skipped: could not compare contents, will retry next sync' };
+      }
+      if (sameContent === 'too-large') {
+        return { ...base, type: 'conflict', size: local!.size, reason: 'on both sides with different timestamps, too large to compare, no sync history' };
+      }
+      return { ...base, type: 'conflict', size: local!.size, reason: 'different versions on both sides and no sync history' };
     }
 
-    // Edge case: file only in metadata (shouldn't happen, but handle gracefully)
-    // This means file was synced before but is now deleted on both sides
-    return null;
-  }
+    const localChanged = local ? !mtimesEqual(local.mtime, metadata.localMtime) : false;
+    const remoteChanged = remote ? !mtimesEqual(remoteMtime!, metadata.remoteMtime) : false;
 
-  /**
-   * Compare two mtimes with tolerance
-   *
-   * Accounts for filesystem rounding (1 second tolerance).
-   */
-  private mtimesEqual(mtime1: number, mtime2: number): boolean {
-    return Math.abs(mtime1 - mtime2) <= MTIME_TOLERANCE_MS;
+    if (!local && remote) {
+      if (remoteChanged) {
+        return { ...base, type: 'download', size: remote.size, reason: 'deleted here, but changed on another device: restoring' };
+      }
+      return { ...base, type: 'delete_remote', reason: 'deleted locally' };
+    }
+
+    if (local && !remote) {
+      if (localChanged) {
+        return { ...base, type: 'upload', size: local.size, reason: 'deleted on another device, but edited here: re-uploading' };
+      }
+      return { ...base, type: 'delete_local', reason: 'deleted on another device (moved to .trash)' };
+    }
+
+    // Both exist: three-way comparison.
+    if (localChanged && remoteChanged) {
+      return { ...base, type: 'conflict', size: local!.size, reason: 'both local and remote changed since last sync' };
+    }
+    if (localChanged) {
+      return { ...base, type: 'upload', size: local!.size, reason: 'local file newer' };
+    }
+    if (remoteChanged) {
+      return { ...base, type: 'download', size: remote!.size, reason: 'remote file newer' };
+    }
+    return { ...base, type: 'unchanged', size: local!.size, reason: 'no changes since last sync' };
   }
 }

@@ -7,13 +7,13 @@
 /**
  * FileMetadata - per-file tracking record (META-02)
  *
- * Stores metadata for a single file to determine sync actions.
+ * Stores the state of a file as of its last successful sync on THIS device.
  */
 export interface FileMetadata {
   path: string;           // Relative vault path (also S3 key base)
-  localMtime: number;     // Local file mtime (epoch ms)
-  remoteMtime: number;    // Remote file mtime from x-amz-meta-mtime (epoch ms)
-  hash: string;           // MD5 hash of file contents
+  localMtime: number;     // Local file mtime as read back from disk after the sync (epoch ms)
+  remoteMtime: number;    // Remote mtime (x-amz-meta-mtime, else LastModified) after the sync (epoch ms)
+  hash: string;           // Reserved; always '' in v1
   syncedAt: number;       // Timestamp of last successful sync (epoch ms)
   size: number;           // File size in bytes
 }
@@ -21,53 +21,65 @@ export interface FileMetadata {
 /**
  * SyncState - full metadata state (META-01)
  *
- * Complete synchronization state persisted locally and backed up to QStorage.
+ * Persisted locally only. It describes what this device last synced with one
+ * specific bucket + prefix; state written for another target is discarded.
  */
 export interface SyncState {
-  version: number;        // Schema version (start at 1)
+  version: number;        // Schema version
   lastSyncedAt: number;   // Timestamp of last completed sync
+  target?: string;        // "<bucket>/<prefix>" this state belongs to
   files: Record<string, FileMetadata>; // Keyed by relative vault path
 }
 
 /**
- * SyncActionType enum
- *
  * Types of sync operations that can be performed on a file.
  */
-export type SyncActionType = 'upload' | 'download' | 'delete_remote' | 'conflict' | 'unchanged';
+export type SyncActionType =
+  | 'upload'
+  | 'download'
+  | 'delete_remote'
+  | 'delete_local'
+  | 'conflict'
+  | 'unchanged';
 
 /**
  * SyncAction - individual file action produced by analyzer
  *
- * Represents a single sync operation to be performed.
+ * localMtime/remoteMtime record what the analyzer observed (null = file absent
+ * on that side). Execution re-checks them so a stale plan cannot overwrite or
+ * delete something that changed after analysis.
  */
 export interface SyncAction {
   type: SyncActionType;
-  path: string;           // Relative vault path
-  localMtime?: number;
-  remoteMtime?: number;
+  path: string;             // Relative vault path
+  localMtime: number | null;
+  remoteMtime: number | null;
   size?: number;
-  reason: string;         // Human-readable reason (e.g., "local file newer")
+  reason: string;           // Human-readable reason (e.g., "local file newer")
+  untracked?: boolean;      // Unchanged but not yet in metadata: record it so deletions propagate later
 }
 
 /**
  * SyncPlan - result of analysis
- *
- * Complete plan for synchronizing local and remote state.
  */
 export interface SyncPlan {
   uploads: SyncAction[];
   downloads: SyncAction[];
-  deletions: SyncAction[];
+  deletions: SyncAction[];        // Remote deletions
+  localDeletions: SyncAction[];   // Local files moved to .trash/
   conflicts: SyncAction[];
   unchanged: SyncAction[];
+  staleMetadata: string[];        // Paths gone on both sides; metadata to drop
+  unreadable: string[];           // Could not stat locally or HEAD remotely; left alone this sync
   excludedCount: number;
+  localFileCount: number;
+  remoteFileCount: number;
+  trackedFileCount: number;       // Files in sync metadata before this plan
+  massDeletion: boolean;          // Deletions look like an accident; needs explicit confirmation
 }
 
 /**
  * ExclusionConfig - for exclusion engine
- *
- * Configuration for file exclusion patterns.
  */
 export interface ExclusionConfig {
   userPatterns: string[];  // From settings (one per line)
@@ -75,15 +87,11 @@ export interface ExclusionConfig {
 
 /**
  * ConflictResolutionChoice - user's choice for resolving a conflict
- *
- * Options for handling files that changed both locally and remotely.
  */
 export type ConflictResolutionChoice = 'keep_local' | 'keep_remote' | 'keep_newer' | 'keep_both';
 
 /**
  * ConflictResolution - resolution decision for a single conflict
- *
- * Records user's choice for how to resolve a specific file conflict.
  */
 export interface ConflictResolution {
   path: string;
@@ -94,15 +102,16 @@ export interface ConflictResolution {
 
 /**
  * SyncResult - result of sync execution
- *
- * Summary of operations performed during sync.
  */
 export interface SyncResult {
   uploaded: number;
   downloaded: number;
-  deleted: number;
+  deleted: number;          // Remote deletions
+  trashedLocally: number;   // Local files moved to .trash/
   conflicts: number;
+  skipped: Array<{ path: string; reason: string }>; // Changed since analysis; left for next sync
   errors: Array<{ path: string; error: string }>;
+  unreadable: string[];     // Could not be checked this time; left untouched
 }
 
 /**

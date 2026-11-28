@@ -1,152 +1,107 @@
 /**
  * Sync Preview Modal
  *
- * Shows sync analysis preview with expandable file lists,
- * executes sync with progress tracking, and displays summary notification.
+ * Shows the sync plan with expandable file lists, executes it with progress
+ * tracking, and reports a summary. A plan that deletes many files needs an
+ * explicit confirmation before Proceed is enabled.
  */
 
 import { App, Modal, Notice } from 'obsidian';
 import type QStorageSyncPlugin from './main';
-import { SyncEngine } from './sync-engine';
-import type { SyncPlan, SyncResult, ConflictResolution } from './sync-types';
+import type { SyncEngine } from './sync-engine';
+import type { SyncPlan, ConflictResolution } from './sync-types';
 import { ConflictResolutionModal } from './conflict-modal';
 
+const plural = (n: number, word: string) => `${n} ${word}${n !== 1 ? 's' : ''}`;
+
 export class SyncPreviewModal extends Modal {
-  private syncEngine: SyncEngine;
-  private plugin: QStorageSyncPlugin;
   private plan: SyncPlan | null = null;
   private isExecuting = false;
 
-  constructor(app: App, syncEngine: SyncEngine, plugin: QStorageSyncPlugin) {
+  constructor(app: App, private syncEngine: SyncEngine, private plugin: QStorageSyncPlugin) {
     super(app);
-    this.syncEngine = syncEngine;
-    this.plugin = plugin;
   }
 
   async onOpen() {
     const { contentEl } = this;
-
     contentEl.empty();
     contentEl.addClass('qstorage-sync-preview');
-
-    // Show loading state
     contentEl.createEl('h2', { text: 'Sync Preview' });
     const loadingEl = contentEl.createDiv({ cls: 'qstorage-sync-loading', text: 'Analyzing...' });
 
     try {
-      // Analyze sync state
       this.plan = await this.syncEngine.analyze();
-
-      // Remove loading indicator
       loadingEl.remove();
-
-      // Render preview
       this.renderPreview(contentEl, this.plan);
     } catch (error: any) {
       loadingEl.remove();
-      contentEl.createDiv({
-        cls: 'qstorage-sync-error',
-        text: `Analysis failed: ${error.message || 'Unknown error'}`,
-      });
-
-      // Show error notice
-      new Notice(`Sync analysis failed: ${error.message || 'Unknown error'}`);
-
-      // Add close button
-      const buttonContainer = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
-      buttonContainer.createEl('button', { text: 'Close' }).addEventListener('click', () => {
-        this.close();
-      });
+      const message = error?.message || 'Unknown error';
+      contentEl.createDiv({ cls: 'qstorage-sync-error', text: `Analysis failed: ${message}` });
+      new Notice(`Sync analysis failed: ${message}`);
+      this.plugin.updateSyncStatus('error', 'Analysis failed');
+      const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+      buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
     }
   }
 
   private renderPreview(containerEl: HTMLElement, plan: SyncPlan) {
-    // Calculate total changes
-    const totalChanges = plan.uploads.length + plan.downloads.length + plan.deletions.length;
+    const totalChanges = plan.uploads.length + plan.downloads.length + plan.deletions.length + plan.localDeletions.length;
 
-    // Check if nothing to sync
     if (totalChanges === 0 && plan.conflicts.length === 0) {
-      containerEl.createDiv({
-        cls: 'qstorage-sync-summary',
-        text: 'Everything is up to date',
-      });
-
-      // Only show Close button
-      const buttonContainer = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
-      buttonContainer.createEl('button', { text: 'Close' }).addEventListener('click', () => {
-        this.close();
-      });
-
+      const text = plan.unreadable.length > 0
+        ? `Nothing to sync, but ${plural(plan.unreadable.length, 'file')} could not be checked. They will be retried next sync.`
+        : 'Everything is up to date';
+      containerEl.createDiv({ cls: 'qstorage-sync-summary', text });
+      if (plan.unreadable.length > 0) {
+        this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, plan.unreadable.map(p => ({ path: p, reason: 'could not read file info; see developer console' })), false, true);
+      }
+      const buttons = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
+      buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
       return;
     }
 
-    // Summary line (MSYN-05)
-    const summaryText = [
-      plan.uploads.length > 0 ? `${plan.uploads.length} upload${plan.uploads.length !== 1 ? 's' : ''}` : '',
-      plan.downloads.length > 0 ? `${plan.downloads.length} download${plan.downloads.length !== 1 ? 's' : ''}` : '',
-      plan.conflicts.length > 0 ? `${plan.conflicts.length} conflict${plan.conflicts.length !== 1 ? 's' : ''}` : '',
-    ]
-      .filter(s => s !== '')
-      .join(', ');
+    // MSYN-05
+    const summary = [
+      plan.uploads.length > 0 ? plural(plan.uploads.length, 'upload') : '',
+      plan.downloads.length > 0 ? plural(plan.downloads.length, 'download') : '',
+      plan.deletions.length > 0 ? `${plural(plan.deletions.length, 'remote deletion')}` : '',
+      plan.localDeletions.length > 0 ? `${plan.localDeletions.length} moved to .trash` : '',
+      plan.conflicts.length > 0 ? plural(plan.conflicts.length, 'conflict') : '',
+    ].filter(Boolean).join(', ');
+    containerEl.createDiv({ cls: 'qstorage-sync-summary', text: summary });
 
-    containerEl.createDiv({
-      cls: 'qstorage-sync-summary',
-      text: summaryText,
-    });
+    const toItems = (list: SyncPlan['uploads']) => list.map(a => ({ path: a.path, reason: a.reason }));
+    if (plan.uploads.length > 0) this.renderSection(containerEl, 'Uploads', plan.uploads.length, toItems(plan.uploads), false);
+    if (plan.downloads.length > 0) this.renderSection(containerEl, 'Downloads', plan.downloads.length, toItems(plan.downloads), false);
+    if (plan.conflicts.length > 0) this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, toItems(plan.conflicts), false, true);
+    if (plan.deletions.length > 0) this.renderSection(containerEl, 'Delete from QStorage', plan.deletions.length, toItems(plan.deletions), false, plan.massDeletion);
+    if (plan.localDeletions.length > 0) this.renderSection(containerEl, 'Move to .trash on this device', plan.localDeletions.length, toItems(plan.localDeletions), false, plan.massDeletion);
+    if (plan.unreadable.length > 0) this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, plan.unreadable.map(p => ({ path: p, reason: 'could not read file info; retried next sync' })), false, true);
+    if (plan.excludedCount > 0) this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
+    if (plan.unchanged.length > 0) this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, toItems(plan.unchanged), true);
 
-    // Expandable sections
-    if (plan.uploads.length > 0) {
-      this.renderSection(containerEl, 'Uploads', plan.uploads.length, plan.uploads.map(a => ({
-        path: a.path,
-        reason: a.reason,
-      })), false);
-    }
-
-    if (plan.downloads.length > 0) {
-      this.renderSection(containerEl, 'Downloads', plan.downloads.length, plan.downloads.map(a => ({
-        path: a.path,
-        reason: a.reason,
-      })), false);
-    }
-
-    if (plan.conflicts.length > 0) {
-      this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, plan.conflicts.map(a => ({
-        path: a.path,
-        reason: a.reason,
-      })), false, true);
-    }
-
-    if (plan.deletions.length > 0) {
-      this.renderSection(containerEl, 'Deletions', plan.deletions.length, plan.deletions.map(a => ({
-        path: a.path,
-        reason: a.reason,
-      })), false);
-    }
-
-    if (plan.excludedCount > 0) {
-      this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
-    }
-
-    if (plan.unchanged.length > 0) {
-      this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, plan.unchanged.map(a => ({
-        path: a.path,
-        reason: a.reason,
-      })), true);
-    }
-
-    // Buttons
-    const buttonContainer = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
-
-    const cancelButton = buttonContainer.createEl('button', { text: 'Cancel' });
-    cancelButton.addEventListener('click', () => {
-      this.close();
-    });
-
-    const proceedButton = buttonContainer.createEl('button', { text: 'Proceed' });
+    const buttons = containerEl.createDiv({ cls: 'qstorage-sync-buttons' });
+    buttons.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
+    const proceedButton = buttons.createEl('button', { text: 'Proceed' });
     proceedButton.addClass('mod-cta');
-    proceedButton.addEventListener('click', () => {
-      this.executeSyncPlan();
-    });
+    proceedButton.addEventListener('click', () => this.executeSyncPlan());
+
+    if (plan.massDeletion) {
+      const deleteCount = plan.deletions.length + plan.localDeletions.length;
+      const warning = containerEl.createDiv({ cls: 'qstorage-sync-mass-deletion' });
+      warning.createEl('p', {
+        text: `This sync would delete ${plural(deleteCount, 'file')} (QStorage has ${plan.remoteFileCount}, this vault has ${plan.localFileCount}). ` +
+          'If you did not mean to delete them, cancel and check that the vault and bucket settings are right.',
+      });
+      const label = warning.createEl('label');
+      const checkbox = label.createEl('input', { type: 'checkbox' });
+      label.appendText(` Yes, delete these ${deleteCount} files`);
+      proceedButton.disabled = true;
+      checkbox.addEventListener('change', () => {
+        proceedButton.disabled = !checkbox.checked;
+      });
+      containerEl.insertBefore(warning, buttons);
+    }
   }
 
   private renderSection(
@@ -155,128 +110,97 @@ export class SyncPreviewModal extends Modal {
     count: number,
     files: Array<{ path: string; reason: string }>,
     collapsedByDefault: boolean,
-    isConflict = false
+    highlight = false
   ) {
     const details = containerEl.createEl('details', { cls: 'qstorage-sync-section' });
-    if (!collapsedByDefault) {
-      details.setAttribute('open', '');
-    }
-
-    if (isConflict) {
-      details.addClass('qstorage-sync-section-conflict');
-    }
-
-    details.createEl('summary', {
-      text: `${title} (${count})`,
-    });
+    if (!collapsedByDefault) details.setAttribute('open', '');
+    if (highlight) details.addClass('qstorage-sync-section-conflict');
+    details.createEl('summary', { text: `${title} (${count})` });
 
     if (files.length > 0) {
       const fileList = details.createDiv({ cls: 'qstorage-sync-file-list' });
-
       for (const file of files) {
-        const fileItem = fileList.createDiv({ cls: 'qstorage-sync-file-item' });
-        fileItem.createDiv({ cls: 'qstorage-sync-file-path', text: file.path });
-        fileItem.createDiv({ cls: 'qstorage-sync-file-reason', text: file.reason });
+        const item = fileList.createDiv({ cls: 'qstorage-sync-file-item' });
+        item.createDiv({ cls: 'qstorage-sync-file-path', text: file.path });
+        item.createDiv({ cls: 'qstorage-sync-file-reason', text: file.reason });
       }
     }
   }
 
   private async executeSyncPlan() {
-    if (!this.plan || this.isExecuting) {
-      return;
-    }
+    if (!this.plan || this.isExecuting) return;
 
-    // Check for conflicts (CONF-R03: conflicts open resolution modal)
+    // CONF-R03: conflicts open the resolution modal first
     if (this.plan.conflicts.length > 0) {
-      // Open conflict resolution modal
       new ConflictResolutionModal(this.app, this.plan.conflicts, async (resolutions: ConflictResolution[]) => {
-        // User has resolved conflicts, now execute with resolutions
         await this.executeSyncWithResolutions(resolutions);
       }).open();
       return;
     }
-
-    // No conflicts, proceed directly
     await this.executeSyncWithResolutions(null);
   }
 
   private async executeSyncWithResolutions(resolutions: ConflictResolution[] | null) {
-    if (!this.plan || this.isExecuting) {
-      return;
-    }
-
+    if (!this.plan || this.isExecuting) return;
     this.isExecuting = true;
+    this.plugin.statusBar?.setStatus('syncing');
 
     const { contentEl } = this;
     contentEl.empty();
-
-    // Show progress UI
     contentEl.createEl('h2', { text: 'Syncing...' });
-
-    const progressContainer = contentEl.createDiv({ cls: 'qstorage-sync-progress' });
-    const counterEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-counter' });
-    const fileEl = progressContainer.createDiv({ cls: 'qstorage-sync-progress-file' });
-
-    // Calculate total operations
-    const normalOpsTotal = this.plan.uploads.length + this.plan.downloads.length + this.plan.deletions.length;
-    const conflictOpsTotal = resolutions ? resolutions.length : 0;
-    const total = normalOpsTotal + conflictOpsTotal;
-    let done = 0;
-
-    // Progress callback
-    const onProgress = (currentFile: string, doneCount: number) => {
-      done = doneCount;
-      counterEl.setText(`${done} / ${total}`);
-      fileEl.setText(currentFile);
-    };
+    const progress = contentEl.createDiv({ cls: 'qstorage-sync-progress' });
+    const counterEl = progress.createDiv({ cls: 'qstorage-sync-progress-counter' });
+    const fileEl = progress.createDiv({ cls: 'qstorage-sync-progress-file' });
 
     try {
-      let conflictResult: { uploaded: number; downloaded: number; conflictCopies: number; errors: Array<{ path: string; error: string }> } | null = null;
+      const { result, conflictResult } = await this.syncEngine.executePreviewed(
+        this.plan,
+        resolutions,
+        (currentFile: string, done: number, total: number) => {
+          counterEl.setText(`${done} / ${total}`);
+          fileEl.setText(currentFile);
+        }
+      );
 
-      // First execute conflict resolutions if any
-      if (resolutions && resolutions.length > 0) {
-        conflictResult = await this.syncEngine.executeConflictResolutions(resolutions, onProgress);
-      }
-
-      // Then execute normal plan (uploads, downloads, deletions)
-      const result: SyncResult = await this.syncEngine.executePlan(this.plan, (currentFile: string, doneCount: number) => {
-        // Offset done count by conflict operations
-        onProgress(currentFile, conflictOpsTotal + doneCount);
-      });
-
-      // Show combined summary notification
-      let summaryMessage = `Synced: ${result.uploaded + (conflictResult?.uploaded || 0)} uploaded, ${result.downloaded + (conflictResult?.downloaded || 0)} downloaded`;
-      if (result.deleted > 0) {
-        summaryMessage += `, ${result.deleted} deleted`;
-      }
+      const uploaded = result.uploaded + (conflictResult?.uploaded ?? 0);
+      const downloaded = result.downloaded + (conflictResult?.downloaded ?? 0);
+      let message = `Synced: ${uploaded} uploaded, ${downloaded} downloaded`;
+      if (result.deleted > 0) message += `, ${result.deleted} deleted from QStorage`;
+      if (result.trashedLocally > 0) message += `, ${result.trashedLocally} moved to .trash`;
       if (conflictResult && conflictResult.conflictCopies > 0) {
-        summaryMessage += `, ${conflictResult.conflictCopies} conflict${conflictResult.conflictCopies !== 1 ? 's' : ''} resolved`;
+        const n = conflictResult.conflictCopies;
+        message += `, ${n} conflict ${n !== 1 ? 'copies' : 'copy'}`;
       }
 
-      const totalErrors = result.errors.length + (conflictResult?.errors.length || 0);
-      if (totalErrors > 0) {
-        summaryMessage += ` (${totalErrors} error${totalErrors !== 1 ? 's' : ''})`;
+      const errors = [...result.errors, ...(conflictResult?.errors ?? [])];
+      const skipped = [...result.skipped, ...(conflictResult?.skipped ?? [])];
+      if (skipped.length > 0) message += ` (${skipped.length} skipped: changed during sync, run Sync again)`;
+      if (errors.length > 0) message += ` (${plural(errors.length, 'error')}, see console)`;
+      for (const e of errors) console.error(`[QStorage Sync] ${e.path}: ${e.error}`);
+      for (const s of skipped) console.warn(`[QStorage Sync] skipped ${s.path}: ${s.reason}`);
+
+      if (result.unreadable.length > 0) message += ` (${plural(result.unreadable.length, 'file')} could not be checked)`;
+      new Notice(message, 8000);
+
+      // Only a complete sync counts as "Synced" and may lift an auto-pause.
+      if (errors.length > 0) {
+        this.plugin.updateSyncStatus('error', `${plural(errors.length, 'file')} failed`);
+      } else if (result.unreadable.length > 0) {
+        this.plugin.updateSyncStatus('error', `${plural(result.unreadable.length, 'file')} could not be checked`);
+      } else if (skipped.length > 0) {
+        this.plugin.updateSyncStatus('error', `${plural(skipped.length, 'file')} skipped, sync again`);
+      } else {
+        this.plugin.updateSyncStatus('synced');
+        await this.plugin.onManualSyncSucceeded();
       }
-
-      new Notice(summaryMessage, 5000);
-
-      // Update status bar on successful sync
-      this.plugin.updateSyncStatus('synced');
-
-      // Close modal
-      this.close();
     } catch (error: any) {
-      new Notice(`Sync failed: ${error.message || 'Unknown error'}`);
-
-      // Update status bar on sync error
-      this.plugin.updateSyncStatus('error', error.message || 'Sync failed');
-
-      this.close();
+      new Notice(`Sync failed: ${error?.message || 'Unknown error'}`);
+      this.plugin.updateSyncStatus('error', error?.message || 'Sync failed');
     }
+    this.close();
   }
 
   onClose() {
-    const { contentEl } = this;
-    contentEl.empty();
+    this.contentEl.empty();
   }
 }

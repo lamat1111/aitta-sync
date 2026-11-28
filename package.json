@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "version": "node version-bump.mjs && git add manifest.json versions.json"
+    "version": "node version-bump.mjs && git add manifest.json versions.json",
+    "test": "node tests/sync/run.mjs",
+    "test:live": "node tests/sync/run.mjs live.test.ts"
   },
   "keywords": [
     "obsidian",

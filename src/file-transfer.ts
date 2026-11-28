@@ -16,6 +16,32 @@ const MULTIPART_THRESHOLD_BYTES = 50 * 1024 * 1024; // 50MB
 const PART_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const DEFAULT_CONCURRENCY_LIMIT = 3;
 
+/**
+ * Remote mtime of an object: the x-amz-meta-mtime this plugin writes, or the
+ * server's LastModified for objects uploaded by other tools (QConsole, CLI).
+ */
+export function resolveRemoteMtime(
+  metadata: Record<string, string> | undefined,
+  lastModified: Date | undefined
+): number {
+  const parsed = metadata?.mtime ? Number(metadata.mtime) : NaN;
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return lastModified ? lastModified.getTime() : 0;
+}
+
+/**
+ * Whether QStorage can copy this key server-side with CopyObject.
+ *
+ * Measured against QStorage on 2026-11-28: it reads CopySource literally, with
+ * no URL decoding (unlike AWS), so a URL-encoded "a b.md" is NoSuchKey while the
+ * raw key works for spaces, "%" and "+". Any non-ASCII character in CopySource
+ * fails (AccessDenied raw, NoSuchKey encoded). Those keys are copied by
+ * download + upload instead.
+ */
+export function canCopyServerSide(key: string): boolean {
+  return /^[\x20-\x7e]*$/.test(key);
+}
+
 interface DownloadResult {
   content: ArrayBuffer;
   remoteMtime: number;
@@ -217,10 +243,8 @@ export class FileTransferManager {
       content.byteOffset + content.byteLength
     );
 
-    // Extract mtime from metadata (SYNC-10)
-    const remoteMtime = response.Metadata?.mtime
-      ? parseInt(response.Metadata.mtime, 10)
-      : 0;
+    // SYNC-10: mtime from metadata, LastModified as fallback
+    const remoteMtime = resolveRemoteMtime(response.Metadata, response.LastModified);
 
     return {
       content: arrayBuffer,
@@ -243,6 +267,16 @@ export class FileTransferManager {
   }
 
   /**
+   * Delete a file remotely, keeping a copy at "<prefix>.trash/<path>" so it can
+   * be recovered in QConsole. `.trash/**` is excluded from sync, so the copy is
+   * never downloaded.
+   */
+  async trashRemote(vaultPath: string): Promise<void> {
+    await this.copyObject(this.getS3Key(vaultPath), this.getS3Key(`.trash/${vaultPath}`));
+    await this.deleteRemote(vaultPath);
+  }
+
+  /**
    * Get remote file metadata without downloading content.
    * SYNC-10: Retrieves mtime, size, and etag via HeadObject
    */
@@ -256,9 +290,7 @@ export class FileTransferManager {
     try {
       const response = await client.send(command);
 
-      const remoteMtime = response.Metadata?.mtime
-        ? parseInt(response.Metadata.mtime, 10)
-        : 0;
+      const remoteMtime = resolveRemoteMtime(response.Metadata, response.LastModified);
 
       return {
         remoteMtime,
@@ -333,13 +365,40 @@ export class FileTransferManager {
    */
   async copyObject(sourceKey: string, destKey: string): Promise<void> {
     const client = this.getClient();
-    const command = new CopyObjectCommand({
-      Bucket: this.bucketName,
-      CopySource: `${this.bucketName}/${sourceKey}`,
-      Key: destKey,
-    });
 
-    await client.send(command);
+    // The copy gets a new LastModified. Objects without x-amz-meta-mtime
+    // (uploaded by other tools) would then look newly changed, so stamp the
+    // source's effective mtime onto the copy.
+    const head = await client.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: sourceKey }));
+    const metadata = {
+      ...(head.Metadata ?? {}),
+      mtime: String(resolveRemoteMtime(head.Metadata, head.LastModified)),
+    };
+
+    if (canCopyServerSide(sourceKey)) {
+      await client.send(new CopyObjectCommand({
+        Bucket: this.bucketName,
+        CopySource: `${this.bucketName}/${sourceKey}`,
+        MetadataDirective: 'REPLACE',
+        Metadata: metadata,
+        ContentType: head.ContentType,
+        Key: destKey,
+      }));
+      return;
+    }
+
+    const source = await client.send(new GetObjectCommand({ Bucket: this.bucketName, Key: sourceKey }));
+    if (!source.Body) {
+      throw new Error(`No body returned for ${sourceKey}`);
+    }
+    const body = await source.Body.transformToByteArray();
+    await client.send(new PutObjectCommand({
+      Bucket: this.bucketName,
+      Key: destKey,
+      Body: body,
+      ContentType: source.ContentType,
+      Metadata: metadata,
+    }));
   }
 
   /**
@@ -381,40 +440,32 @@ export class FileTransferManager {
   }
 
   /**
-   * Execute tasks with concurrency limit.
-   * SYNC-14: Limits concurrent operations (default: 3)
+   * Execute tasks with a concurrency limit (SYNC-14, default 3).
+   * Rejects with the first error; workers stop taking new tasks after it.
+   * Callers that need per-task error isolation catch inside the task.
    */
   async executeWithConcurrency<T>(
     tasks: Array<() => Promise<T>>,
     limit: number = DEFAULT_CONCURRENCY_LIMIT
   ): Promise<T[]> {
-    const results: T[] = [];
-    const executing: Set<Promise<void>> = new Set();
-    let taskIndex = 0;
+    const results: T[] = new Array(tasks.length);
+    let next = 0;
+    let failed = false;
 
-    for (const task of tasks) {
-      // Create a promise that executes the task and stores the result
-      const promise = (async () => {
-        const index = taskIndex++;
-        const result = await task();
-        results[index] = result;
-      })();
-
-      // Add to executing set
-      executing.add(promise);
-
-      // Remove from set when done
-      promise.finally(() => executing.delete(promise));
-
-      // If we've reached the limit, wait for one to complete
-      if (executing.size >= limit) {
-        await Promise.race(executing);
+    const worker = async () => {
+      while (!failed && next < tasks.length) {
+        const index = next++;
+        try {
+          results[index] = await tasks[index]();
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
       }
-    }
+    };
 
-    // Wait for all remaining tasks to complete
-    await Promise.all(executing);
-
+    const workerCount = Math.min(Math.max(1, limit), tasks.length);
+    await Promise.all(Array.from({ length: workerCount }, worker));
     return results;
   }
 }

@@ -1,8 +1,13 @@
 /**
  * Auto-Sync Manager
  *
- * Manages automatic synchronization triggered by file events in the vault.
- * Handles debouncing, pause/resume state, and conflict detection.
+ * Runs syncs automatically:
+ * - after local file events (debounced: 3s quiet, 5s max wait)
+ * - once when enabled (plugin start or toggle on)
+ * - every N minutes, to pick up changes made on other devices
+ *
+ * Auto-sync never executes a plan with conflicts or a suspicious number of
+ * deletions; it pauses and asks the user to review via Sync Now.
  */
 
 import type { Plugin, EventRef } from 'obsidian';
@@ -10,306 +15,227 @@ import { Notice } from 'obsidian';
 import type { SyncEngine } from './sync-engine';
 import type { SyncStatusBar } from './status-bar';
 
-/**
- * AutoSyncManager - manages file event listeners and auto-sync flow
- *
- * Core functionality:
- * - Listens to vault file events (create, modify, delete, rename)
- * - Debounces events with 3-second delay and 5-second max wait
- * - Supports pause/resume state control
- * - Auto-pauses when conflicts are detected
- * - Provides non-intrusive notifications
- */
+export type AutoPauseReason = 'conflicts' | 'mass-deletion';
+
 export class AutoSyncManager {
-  private plugin: Plugin;
-  private getSyncEngine: () => SyncEngine | null;
-  private statusBar: SyncStatusBar | null;
-  private onConflictDetected: () => void;
+  private enabled = false;
+  private paused = false;
+  private autoPauseReason: AutoPauseReason | null = null;
+  private isSyncing = false;
+  private rerunRequested = false;
 
-  // State tracking
-  private enabled: boolean = false;
-  private paused: boolean = false;
-  private isSyncing: boolean = false;
-
-  // Timers
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollMinutes = 5;
 
-  // Event references for cleanup
   private eventRefs: EventRef[] = [];
 
-  // Configuration constants
-  private readonly DEBOUNCE_DELAY = 3000; // 3 seconds (AUTO-03)
-  private readonly MAX_WAIT = 5000; // 5 seconds max (AUTO-04)
+  private readonly DEBOUNCE_DELAY = 3000; // AUTO-03
+  private readonly MAX_WAIT = 5000; // AUTO-04
 
   constructor(
-    plugin: Plugin,
-    getSyncEngine: () => SyncEngine | null,
-    statusBar: SyncStatusBar | null,
-    onConflictDetected: () => void
-  ) {
-    this.plugin = plugin;
-    this.getSyncEngine = getSyncEngine;
-    this.statusBar = statusBar;
-    this.onConflictDetected = onConflictDetected;
-  }
+    private plugin: Plugin,
+    private getSyncEngine: () => SyncEngine | null,
+    private statusBar: SyncStatusBar | null,
+    private onAutoPaused: (reason: AutoPauseReason) => void
+  ) {}
 
   /**
-   * Enable auto-sync (AUTO-01, AUTO-02)
-   *
-   * Registers vault event listeners for file changes.
+   * Enable auto-sync (AUTO-01, AUTO-02). Call after the workspace layout is
+   * ready, otherwise Obsidian's startup indexing fires a 'create' per file.
    */
   enable(): void {
-    if (this.enabled) {
-      return; // Already enabled
-    }
-
+    if (this.enabled) return;
     this.enabled = true;
 
-    // Register vault event listeners
     const vault = this.plugin.app.vault;
+    const handler = () => this.scheduleSync();
+    this.eventRefs.push(vault.on('create', handler));
+    this.eventRefs.push(vault.on('modify', handler));
+    this.eventRefs.push(vault.on('delete', handler));
+    this.eventRefs.push(vault.on('rename', handler));
 
-    // Create event handler (all events call scheduleSync)
-    const eventHandler = () => this.scheduleSync();
-
-    // Register listeners for all file events
-    this.eventRefs.push(vault.on('create', eventHandler));
-    this.eventRefs.push(vault.on('modify', eventHandler));
-    this.eventRefs.push(vault.on('delete', eventHandler));
-    this.eventRefs.push(vault.on('rename', eventHandler));
-
+    this.startPolling();
+    this.scheduleSync(); // catch up on whatever changed while Obsidian was closed
     console.log('[QStorage Sync] Auto-sync enabled');
   }
 
-  /**
-   * Disable auto-sync
-   *
-   * Unregisters event listeners and clears pending timers.
-   */
   disable(): void {
-    if (!this.enabled) {
-      return; // Already disabled
-    }
-
+    if (!this.enabled) return;
     this.enabled = false;
-
-    // Unregister all event listeners
     this.eventRefs.forEach(ref => this.plugin.app.vault.offref(ref));
     this.eventRefs = [];
-
-    // Clear any pending timers
+    this.stopPolling();
     this.clearTimers();
-
+    this.rerunRequested = false;
     console.log('[QStorage Sync] Auto-sync disabled');
   }
 
-  /**
-   * Pause auto-sync (PAUS-01, PAUS-02)
-   *
-   * Temporarily stops auto-sync from firing on file events.
-   * Does not unregister listeners - events are still received but ignored.
-   */
+  setPollInterval(minutes: number): void {
+    this.pollMinutes = minutes;
+    if (this.enabled) {
+      this.stopPolling();
+      this.startPolling();
+    }
+  }
+
+  /** Pause by user request (PAUS-01, PAUS-02). */
   pause(): void {
     this.paused = true;
-
-    // Clear any pending timers (don't fire queued syncs)
+    this.autoPauseReason = null;
     this.clearTimers();
-
-    // Update status bar
     this.statusBar?.setStatus('paused');
-
     console.log('[QStorage Sync] Auto-sync paused');
   }
 
-  /**
-   * Resume auto-sync (PAUS-06)
-   *
-   * Re-enables auto-sync after being paused.
-   * Does NOT trigger immediate sync (PAUS-06).
-   */
+  /** Resume (PAUS-06: does not trigger an immediate sync). */
   resume(): void {
     this.paused = false;
-
-    // Update status bar (restore to last known good state)
-    // Note: We don't know if we're synced or not, but the next sync will update this
-    if (this.statusBar) {
-      const currentStatus = this.statusBar.getStatus();
-      // Only update if we're currently showing paused
-      if (currentStatus === 'paused') {
-        this.statusBar.setStatus('synced');
-      }
+    this.autoPauseReason = null;
+    if (this.statusBar?.getStatus() === 'paused') {
+      this.statusBar.setStatus('synced');
     }
-
     console.log('[QStorage Sync] Auto-sync resumed');
   }
 
-  /**
-   * Check if auto-sync is paused
-   */
   isPaused(): boolean {
     return this.paused;
   }
 
-  /**
-   * Check if auto-sync is enabled
-   */
   isEnabled(): boolean {
     return this.enabled;
   }
 
-  /**
-   * Schedule a sync with debouncing (AUTO-03, AUTO-04)
-   *
-   * Called by file event handlers. Uses two timers:
-   * - Debounce timer: Resets on each event, fires after 3s of inactivity
-   * - Max wait timer: Ensures sync fires within 5s even if events keep coming
-   */
+  /** Why auto-sync paused itself, or null if running or paused by the user. */
+  getAutoPauseReason(): AutoPauseReason | null {
+    return this.autoPauseReason;
+  }
+
+  private startPolling(): void {
+    if (this.pollMinutes > 0) {
+      this.pollTimer = setInterval(() => this.scheduleSync(), this.pollMinutes * 60_000);
+    }
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
   private scheduleSync(): void {
-    // Don't schedule if disabled, paused, or already syncing
-    if (!this.enabled || this.paused || this.isSyncing) {
+    if (!this.enabled || this.paused) return;
+
+    // Changes made while a sync runs are not lost: run once more afterwards.
+    if (this.isSyncing) {
+      this.rerunRequested = true;
       return;
     }
 
-    // Clear existing debounce timer
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-
-    // Start max wait timer if not already running
-    // This ensures sync fires within 5s even if events keep coming
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
     if (!this.maxWaitTimer) {
-      this.maxWaitTimer = setTimeout(() => {
-        this.executeAutoSync();
-      }, this.MAX_WAIT);
+      this.maxWaitTimer = setTimeout(() => this.executeAutoSync(), this.MAX_WAIT);
     }
-
-    // Start debounce timer (fires after 3s of inactivity)
-    this.debounceTimer = setTimeout(() => {
-      this.executeAutoSync();
-    }, this.DEBOUNCE_DELAY);
+    this.debounceTimer = setTimeout(() => this.executeAutoSync(), this.DEBOUNCE_DELAY);
   }
 
-  /**
-   * Execute auto-sync (AUTO-05)
-   *
-   * Runs the full sync flow: analyze, check for conflicts, execute.
-   * Auto-pauses if conflicts are detected (AUTO-06).
-   */
-  private async executeAutoSync(): Promise<void> {
-    // Clear both timers
-    this.clearTimers();
+  private autoPause(reason: AutoPauseReason, message: string): void {
+    this.paused = true;
+    this.autoPauseReason = reason;
+    this.rerunRequested = false;
+    new Notice(message, 10000);
+    this.statusBar?.setStatus('paused');
+    this.onAutoPaused(reason);
+  }
 
-    // Double-check state (might have been paused while timer was pending)
-    if (this.paused || this.isSyncing) {
+  /** AUTO-05: analyze and execute without a preview. */
+  private async executeAutoSync(): Promise<void> {
+    this.clearTimers();
+    if (!this.enabled || this.paused || this.isSyncing) return;
+
+    const syncEngine = this.getSyncEngine();
+    if (!syncEngine) {
+      console.warn('[QStorage Sync] Auto-sync: sync engine not available');
       return;
     }
 
     this.isSyncing = true;
-
     try {
-      // Update status bar to show syncing
       this.statusBar?.setStatus('syncing');
+      const outcome = await syncEngine.syncAuto();
 
-      // Get sync engine
-      const syncEngine = this.getSyncEngine();
-      if (!syncEngine) {
-        console.warn('[QStorage Sync] Auto-sync: sync engine not available');
+      if (outcome.kind === 'conflicts') {
+        this.autoPause('conflicts', 'Sync paused: conflicts detected. Open Sync Now to resolve.');
         return;
       }
-
-      // Run analysis
-      const plan = await syncEngine.analyze();
-
-      // Check for conflicts (AUTO-06)
-      if (plan.conflicts.length > 0) {
-        // Pause auto-sync
-        this.paused = true;
-
-        // Show notification
-        new Notice(
-          'Sync paused: conflicts detected. Open Sync Now to resolve.',
-          10000
+      if (outcome.kind === 'mass-deletion') {
+        this.autoPause(
+          'mass-deletion',
+          `Sync paused: it would delete ${outcome.count} files. Open Sync Now to review before anything is deleted.`
         );
-
-        // Update status bar
-        this.statusBar?.setStatus('paused');
-
-        // Notify callback
-        this.onConflictDetected();
-
-        return; // Do not execute
-      }
-
-      // Check if there are any changes
-      const totalChanges = plan.uploads.length + plan.downloads.length + plan.deletions.length;
-      if (totalChanges === 0) {
-        // No changes - update status bar with synced state
-        if (this.statusBar) {
-          const timestamp = this.statusBar.formatLastSyncTime(Date.now());
-          this.statusBar.setStatus('synced', timestamp);
-        }
         return;
       }
 
-      // Execute sync plan (AUTO-05: skip preview)
-      const result = await syncEngine.executePlan(plan);
+      const time = this.statusBar?.formatLastSyncTime(Date.now()) ?? '';
+      if (outcome.kind === 'nothing') {
+        this.reportUnreadable(outcome.unreadable, time);
+        return;
+      }
 
-      // Show success notification (AUTO-08: non-intrusive)
-      const uploadCount = result.uploaded;
-      const downloadCount = result.downloaded;
-      const deleteCount = result.deleted;
-
-      let message = 'Auto-sync: ';
+      const { result } = outcome;
       const parts: string[] = [];
-      if (uploadCount > 0) parts.push(`${uploadCount} uploaded`);
-      if (downloadCount > 0) parts.push(`${downloadCount} downloaded`);
-      if (deleteCount > 0) parts.push(`${deleteCount} deleted`);
+      if (result.uploaded > 0) parts.push(`${result.uploaded} uploaded`);
+      if (result.downloaded > 0) parts.push(`${result.downloaded} downloaded`);
+      if (result.deleted > 0) parts.push(`${result.deleted} deleted remotely`);
+      if (result.trashedLocally > 0) parts.push(`${result.trashedLocally} moved to .trash`);
+      if (result.errors.length > 0) parts.push(`${result.errors.length} failed`);
+      if (parts.length > 0) new Notice(`Auto-sync: ${parts.join(', ')}`, 3000); // AUTO-08
 
-      message += parts.join(', ');
-      new Notice(message, 3000);
+      if (result.skipped.length > 0) this.rerunRequested = true;
 
-      // Update status bar with synced state
-      if (this.statusBar) {
-        const timestamp = this.statusBar.formatLastSyncTime(Date.now());
-        this.statusBar.setStatus('synced', timestamp);
+      if (result.errors.length > 0) {
+        this.statusBar?.setStatus('error', `${result.errors.length} file${result.errors.length !== 1 ? 's' : ''} failed`);
+        for (const e of result.errors) console.error(`[QStorage Sync] ${e.path}: ${e.error}`);
+      } else {
+        this.reportUnreadable(result.unreadable, time);
       }
     } catch (error: any) {
-      // AUTO-08: Show error as non-intrusive notification
-      const errorMessage = error.message || 'Unknown error';
+      const errorMessage = error?.message || 'Unknown error';
       new Notice(`Auto-sync error: ${errorMessage}`, 5000);
-
-      // Update status bar
-      const shortMessage = errorMessage.length > 30
-        ? errorMessage.substring(0, 30) + '...'
-        : errorMessage;
-      this.statusBar?.setStatus('error', shortMessage);
-
-      // Log full error to console
+      this.statusBar?.setStatus('error', errorMessage.length > 30 ? errorMessage.substring(0, 30) + '...' : errorMessage);
       console.error('[QStorage Sync] Auto-sync error:', error);
     } finally {
       this.isSyncing = false;
+      if (this.rerunRequested) {
+        this.rerunRequested = false;
+        this.scheduleSync();
+      }
     }
   }
 
-  /**
-   * Clear all pending timers
-   */
+  /** Files that could not be checked must not read as "Synced". */
+  private reportUnreadable(unreadable: string[], time: string): void {
+    if (unreadable.length === 0) {
+      this.statusBar?.setStatus('synced', time);
+      return;
+    }
+    for (const p of unreadable) console.warn(`[QStorage Sync] Could not check ${p}; will retry next sync`);
+    this.statusBar?.setStatus('error', `${unreadable.length} file${unreadable.length !== 1 ? 's' : ''} could not be checked`);
+  }
+
   private clearTimers(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
-
     if (this.maxWaitTimer) {
       clearTimeout(this.maxWaitTimer);
       this.maxWaitTimer = null;
     }
   }
 
-  /**
-   * Cleanup - destroy the auto-sync manager
-   */
   destroy(): void {
     this.disable();
     this.clearTimers();

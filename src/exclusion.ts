@@ -6,6 +6,7 @@
  */
 
 import type { ExclusionConfig } from './sync-types';
+import { canonicalPath } from './path-names';
 
 /**
  * ExclusionEngine - File exclusion pattern matching with glob support
@@ -30,7 +31,8 @@ export class ExclusionEngine {
   ];
 
   constructor(config: ExclusionConfig) {
-    this.userPatterns = config.userPatterns;
+    // Paths and patterns are compared in NFC, so "Città/**" matches however the device spells it.
+    this.userPatterns = config.userPatterns.map(canonicalPath);
   }
 
   /**
@@ -39,7 +41,8 @@ export class ExclusionEngine {
    * @param filePath - Relative vault path to check
    * @returns true if file should be excluded from sync
    */
-  isExcluded(filePath: string): boolean {
+  isExcluded(rawPath: string): boolean {
+    const filePath = canonicalPath(rawPath);
     // Check programmatic exclusions first (highest priority)
     for (const excluded of this.programmaticExclusions) {
       if (filePath === excluded) {

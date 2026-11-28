@@ -2,33 +2,37 @@
 // exists inside the app) and runs them with Node's built-in test runner.
 import esbuild from 'esbuild';
 import { spawnSync } from 'child_process';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const outDir = mkdtempSync(join(tmpdir(), 'qstorage-sync-tests-'));
-// Optional argument: test file name in this folder (default: the offline suite).
-const entry = process.argv[2] || 'sync.test.ts';
-const outfile = join(outDir, entry.replace(/\.ts$/, '.cjs'));
+// Optional argument: test file name in this folder. Default: every offline
+// suite (*.test.ts except live.test.ts, which needs real QStorage).
+const entries = process.argv[2]
+  ? [process.argv[2]]
+  : readdirSync(here).filter(f => f.endsWith('.test.ts') && f !== 'live.test.ts').sort();
 
 // Tests use the SDK's browser build, like the plugin itself (see
 // esbuild.config.mjs), so they exercise the same code that runs on mobile.
 
 try {
   await esbuild.build({
-    entryPoints: [join(here, entry)],
+    entryPoints: entries.map(e => join(here, e)),
     bundle: true,
     platform: 'browser',
-    external: ['node:*', 'fs', 'path', 'os', 'url', 'child_process'],
+    external: ['node:*', 'fs', 'path', 'os', 'url', 'child_process', 'module'],
     format: 'cjs',
     target: 'node18',
-    outfile,
+    outdir: outDir,
+    outExtension: { '.js': '.cjs' },
     logLevel: 'warning',
     alias: { obsidian: join(here, 'obsidian-stub.cjs') },
   });
-  const run = spawnSync(process.execPath, ['--test', outfile], { stdio: 'inherit' });
+  const outfiles = entries.map(e => join(outDir, e.replace(/\.ts$/, '.cjs')));
+  const run = spawnSync(process.execPath, ['--test', '--test-timeout=60000', '--test-force-exit', ...outfiles], { stdio: 'inherit' });
   process.exitCode = run.status ?? 1;
 } finally {
   rmSync(outDir, { recursive: true, force: true });

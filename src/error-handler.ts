@@ -5,6 +5,8 @@
  * and per-file error isolation for resilient sync operations.
  */
 
+import { logger } from './logger';
+
 /**
  * S3ErrorType enum - classifies S3 errors for appropriate handling
  */
@@ -133,6 +135,9 @@ export function getActionableMessage(errorType: S3ErrorType): string {
   }
 }
 
+/** Default first retry delay; doubles per attempt. Tests lower it to stay fast. */
+export const retryDefaults = { baseDelay: 1000 };
+
 /**
  * RetryOptions - configuration for retry behavior
  */
@@ -155,7 +160,7 @@ export async function withRetry<T>(
   options?: RetryOptions
 ): Promise<T> {
   const maxRetries = options?.maxRetries ?? 3;
-  const baseDelay = options?.baseDelay ?? 1000;
+  const baseDelay = options?.baseDelay ?? retryDefaults.baseDelay;
   const onRetry = options?.onRetry;
 
   let lastError: any;
@@ -171,13 +176,13 @@ export async function withRetry<T>(
 
       // If not retryable, throw immediately
       if (!classification.retryable) {
-        console.error('[QStorage Sync] Non-retryable error:', classification.type, error);
+        logger.error('Non-retryable error:', classification.type, error);
         throw error;
       }
 
       // If this was the last attempt, throw
       if (attempt >= maxRetries) {
-        console.error('[QStorage Sync] Max retries exhausted:', classification.type, error);
+        logger.error('Max retries exhausted:', classification.type, error);
         throw error;
       }
 
@@ -189,8 +194,8 @@ export async function withRetry<T>(
         onRetry(attempt + 1, error);
       }
 
-      console.warn(
-        `[QStorage Sync] Retry ${attempt + 1}/${maxRetries} after ${delay}ms:`,
+      logger.warn(
+        `Retry ${attempt + 1}/${maxRetries} after ${delay}ms:`,
         classification.type,
         classification.message
       );
@@ -253,7 +258,7 @@ export async function executeWithIsolatedErrors<T>(
       const classification = classifyS3Error(error);
 
       // Log with full details (ERRH-07)
-      console.error('[QStorage Sync]', classification.type, task.path, error);
+      logger.error(classification.type, task.path, error);
 
       // Record the error
       errors.push({

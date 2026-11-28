@@ -161,4 +161,41 @@ test('live: QStorage round trip with the real sync engine', async (t) => {
     assert.equal(dst.Metadata?.mtime, src.Metadata?.mtime);
     assert.deepEqual(count(await C.analyze()), NO_CHANGES);
   });
+
+  // "Città.md" decomposed (NFD, as iOS/macOS can report it) and composed (NFC).
+  const nfd = 'Citta\u0300.md', nfc = 'Citt\u00e0.md';
+
+  await t.test('QStorage stores and lists an NFD key byte for byte', async () => {
+    const p = `${runId}/nfd/`;
+    await client.send(new PutObjectCommand({ Bucket: bucket, Key: `${p}${nfd}`, Body: 'nfd' }));
+    const listed = await listKeys(p);
+    assert.deepEqual(listed, [`${p}${nfd}`], 'listed with the exact bytes it was stored under');
+    const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: `${p}${nfd}` }));
+    assert.equal(head.ContentLength, 3);
+    // Whether the server treats the NFC spelling as the same key: the sync
+    // logic must not depend on it, so this only records what QStorage does.
+    const nfcHead = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: `${p}${nfc}` })).then(() => 'same object', () => 'not found');
+    console.log(`QStorage: HEAD with the NFC spelling of an NFD key -> ${nfcHead}`);
+  });
+
+  await t.test('an iPhone vault with NFD names and a PC share one NFC key per note', async () => {
+    const p = `${runId}/c/`;
+    const phone = new FakeVault(true, 'decompose'), pc = new FakeVault();
+    const PHONE = await makeDevice(client as any, phone, { bucket, prefix: p });
+    const PC = await makeDevice(client as any, pc, { bucket, prefix: p });
+    phone.edit(`dir/${nfc}`, 'from the phone');
+    assert.deepEqual(phone.notePaths(), [`dir/${nfd}`]);
+    assert.equal((await run(PHONE)).result.uploaded, 1);
+    assert.deepEqual(await listKeys(p), [`${p}dir/${nfc}`]);
+    assert.equal((await run(PC)).result.downloaded, 1);
+    pc.edit(`dir/${nfc}`, 'edited on the PC');
+    await step();
+    await run(PC);
+    assert.equal((await run(PHONE)).result.downloaded, 1);
+    assert.deepEqual(phone.notePaths(), [`dir/${nfd}`], 'no second copy on the phone');
+    assert.equal(phone.text(`dir/${nfd}`), 'edited on the PC');
+    assert.deepEqual(count((await run(PHONE)).plan), NO_CHANGES);
+    assert.deepEqual(count((await run(PC)).plan), NO_CHANGES);
+    assert.deepEqual(await listKeys(p), [`${p}dir/${nfc}`]);
+  });
 });

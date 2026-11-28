@@ -24,6 +24,13 @@ export class FakeS3 {
   androidHead = false;
   /** Make every ListObjectsV2 fail, to simulate a real outage. */
   listDown = false;
+  /** Make every CopyObject fail (e.g. the trash copy before a deletion). */
+  copyDown = false;
+  /** Make every PutObject / UploadPart fail. */
+  putDown = false;
+  /** Every command name sent, in order. */
+  log: string[] = [];
+  private uploads = new Map<string, { key: string; meta: Record<string, string>; parts: Map<number, Uint8Array> }>();
 
   /** Put an object the way another tool would: no x-amz-meta-mtime. */
   putForeign(key: string, text: string) {
@@ -38,9 +45,11 @@ export class FakeS3 {
   async send(cmd: any): Promise<any> {
     const name = cmd.constructor.name.replace(/[0-9]+$/, '');
     const i = cmd.input;
+    this.log.push(name);
     const notFound = (n: string) => Object.assign(new Error(n), { name: n, $metadata: { httpStatusCode: 404 } });
     switch (name) {
       case 'PutObjectCommand': {
+        if (this.putDown) throw Object.assign(new Error('InternalError'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } });
         const body = typeof i.Body === 'string' ? new TextEncoder().encode(i.Body) : new Uint8Array(i.Body);
         this.objects.set(i.Key, { body, meta: { ...(i.Metadata || {}) }, lastModified: new Date(clock.now) });
         return {};
@@ -70,7 +79,31 @@ export class FakeS3 {
       case 'DeleteObjectCommand':
         this.objects.delete(i.Key);
         return {};
+      case 'CreateMultipartUploadCommand': {
+        const id = `upload-${this.uploads.size + 1}`;
+        this.uploads.set(id, { key: i.Key, meta: { ...(i.Metadata || {}) }, parts: new Map() });
+        return { UploadId: id };
+      }
+      case 'UploadPartCommand': {
+        if (this.putDown) throw Object.assign(new Error('InternalError'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } });
+        this.uploads.get(i.UploadId)!.parts.set(i.PartNumber, new Uint8Array(i.Body));
+        return { ETag: `"part-${i.PartNumber}"` };
+      }
+      case 'CompleteMultipartUploadCommand': {
+        const u = this.uploads.get(i.UploadId)!;
+        const parts = (i.MultipartUpload.Parts as Array<{ PartNumber: number }>).map(p => u.parts.get(p.PartNumber)!);
+        const body = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+        let offset = 0;
+        for (const p of parts) { body.set(p, offset); offset += p.byteLength; }
+        this.objects.set(u.key, { body, meta: u.meta, lastModified: new Date(clock.now) });
+        this.uploads.delete(i.UploadId);
+        return {};
+      }
+      case 'AbortMultipartUploadCommand':
+        this.uploads.delete(i.UploadId);
+        return {};
       case 'CopyObjectCommand': {
+        if (this.copyDown) throw Object.assign(new Error('InternalError'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } });
         // Like QStorage (measured 2026-11-28): CopySource is read literally,
         // without URL decoding, and any non-ASCII character is rejected.
         const source: string = i.CopySource;
@@ -98,17 +131,68 @@ export class FakeS3 {
   }
 }
 
+/**
+ * How a file system treats Unicode forms of a name:
+ * - 'exact': names are byte strings, NFC and NFD "Città" are two files
+ *   (Windows, Android, Linux)
+ * - 'insensitive': one file per name whatever the form, the name is stored as
+ *   first written (APFS: iOS, macOS)
+ * - 'decompose': like 'insensitive', but new names are stored as NFD
+ *   (HFS+, and what iOS can report for files that came from a Mac)
+ */
+export type NameMode = 'exact' | 'insensitive' | 'decompose';
+
 export class FakeVault {
   files = new Map<string, { data: Uint8Array; mtime: number }>();
   configDir = '.obsidian';
   /** Paths whose stat() returns null, e.g. a cloud placeholder or a file mid-rename. */
   unstatable = new Set<string>();
+  /** iCloud evicted files: stat reports the real size, reading returns nothing. */
+  evicted = new Set<string>();
+  /** Folders created with mkdir (folders also exist implicitly through their files). */
+  folders = new Set<string>();
 
   /** Desktop honours writeBinary's mtime option; assume some platforms do not. */
-  constructor(public honorsMtimeOption = true) {}
+  constructor(public honorsMtimeOption = true, public names: NameMode = 'exact') {}
 
+  /** The stored name for a path, honouring the file system's name mode. */
+  resolve(p: string): string | undefined {
+    if (this.files.has(p)) return p;
+    if (this.names === 'exact') return undefined;
+    const want = p.normalize('NFC');
+    return [...this.files.keys()].find(k => k.normalize('NFC') === want);
+  }
+
+  /** Name a new file gets on disk. Parent folders keep their stored names. */
+  private nameForNew(p: string): string {
+    const existing = this.resolve(p);
+    if (existing) return existing;
+    if (this.names === 'exact') return p;
+    const parts = p.split('/');
+    const out: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const prefix = [...out, parts[i]].join('/');
+      const want = prefix.normalize('NFC');
+      const known = i < parts.length - 1
+        ? [...this.allFolders()].find(f => f.normalize('NFC') === want)
+        : undefined;
+      out.push(known ? known.split('/').pop()! : this.names === 'decompose' ? parts[i].normalize('NFD') : parts[i]);
+    }
+    return out.join('/');
+  }
+
+  private allFolders(): Set<string> {
+    const set = new Set(this.folders);
+    for (const k of this.files.keys()) {
+      const parts = k.split('/');
+      for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join('/'));
+    }
+    return set;
+  }
+
+  /** Like Obsidian: dot files and dot folders (.obsidian, .trash, iCloud placeholders) are not listed. */
   getFiles() {
-    return [...this.files.keys()].filter(p => !p.startsWith('.obsidian/')).map(path => ({ path }));
+    return [...this.files.keys()].filter(p => !p.split('/').some(s => s.startsWith('.'))).map(path => ({ path }));
   }
   getAbstractFileByPath(path: string) {
     return this.files.has(path) ? { path } : null;
@@ -121,21 +205,29 @@ export class FakeVault {
 
   adapter = {
     stat: async (p: string) => {
-      if (this.unstatable.has(p)) return null;
-      const f = this.files.get(p);
-      return f ? { type: 'file', mtime: f.mtime, ctime: f.mtime, size: f.data.byteLength } : null;
+      const key = this.resolve(p);
+      if (key === undefined || this.unstatable.has(key)) return null;
+      const f = this.files.get(key)!;
+      return { type: 'file', mtime: f.mtime, ctime: f.mtime, size: f.data.byteLength };
     },
-    exists: async (p: string) => this.files.has(p) || [...this.files.keys()].some(k => k.startsWith(p + '/')),
+    exists: async (p: string) => {
+      if (this.resolve(p) !== undefined) return true;
+      const want = this.names === 'exact' ? p : p.normalize('NFC');
+      return [...this.allFolders()].some(f => (this.names === 'exact' ? f : f.normalize('NFC')) === want);
+    },
     readBinary: async (p: string) => {
-      const f = this.files.get(p);
-      if (!f) throw new Error('ENOENT ' + p);
-      return f.data.slice().buffer;
+      const key = this.resolve(p);
+      if (key === undefined) throw new Error('ENOENT ' + p);
+      if (this.evicted.has(key)) return new ArrayBuffer(0);
+      return this.files.get(key)!.data.slice().buffer;
     },
     writeBinary: async (p: string, d: ArrayBuffer, opts?: { mtime?: number }) => {
       const mtime = this.honorsMtimeOption && opts?.mtime ? opts.mtime : clock.now;
-      this.files.set(p, { data: new Uint8Array(d.slice(0)), mtime });
+      this.files.set(this.nameForNew(p), { data: new Uint8Array(d.slice(0)), mtime });
     },
-    mkdir: async () => {},
+    mkdir: async (p: string) => {
+      if (!(await this.adapter.exists(p))) this.folders.add(this.nameForNew(p));
+    },
     read: async (p: string) => {
       const f = this.files.get(p);
       if (!f) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -145,23 +237,28 @@ export class FakeVault {
       this.files.set(p, { data: new TextEncoder().encode(s), mtime: clock.now });
     },
     trashLocal: async (p: string) => {
-      const f = this.files.get(p);
-      if (f) { this.files.delete(p); this.files.set(`.trash/${p}`, f); }
+      const key = this.resolve(p);
+      const f = key === undefined ? undefined : this.files.get(key);
+      if (f) { this.files.delete(key!); this.files.set(`.trash/${key}`, f); }
     },
   };
 
+  /** The user saves a note (new names follow the file system's name mode). */
   edit(path: string, text: string) {
-    this.files.set(path, { data: new TextEncoder().encode(text), mtime: clock.now });
+    this.files.set(this.nameForNew(path), { data: new TextEncoder().encode(text), mtime: clock.now });
   }
   remove(path: string) {
-    this.files.delete(path);
+    const key = this.resolve(path);
+    if (key !== undefined) this.files.delete(key);
   }
   text(path: string): string | undefined {
-    const f = this.files.get(path);
+    const key = this.resolve(path);
+    const f = key === undefined ? undefined : this.files.get(key);
     return f ? new TextDecoder().decode(f.data) : undefined;
   }
+  /** Listed note paths, exactly as stored. */
   notePaths(): string[] {
-    return this.getFiles().map(f => f.path).filter(p => !p.startsWith('.trash/')).sort();
+    return this.getFiles().map(f => f.path).sort();
   }
 }
 

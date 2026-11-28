@@ -10,7 +10,7 @@
  * Stores the state of a file as of its last successful sync on THIS device.
  */
 export interface FileMetadata {
-  path: string;           // Relative vault path (also S3 key base)
+  path: string;           // Canonical (NFC) vault path
   localMtime: number;     // Local file mtime as read back from disk after the sync (epoch ms)
   remoteMtime: number;    // Remote mtime (x-amz-meta-mtime, else LastModified) after the sync (epoch ms)
   hash: string;           // Reserved; always '' in v1
@@ -51,7 +51,9 @@ export type SyncActionType =
  */
 export interface SyncAction {
   type: SyncActionType;
-  path: string;             // Relative vault path
+  path: string;             // Canonical (NFC) vault path; identifies the file and its sync history
+  localPath?: string;       // Exact on-disk name to read or write (defaults to path)
+  remotePath?: string;      // Exact bucket key, relative to the prefix (defaults to path)
   localMtime: number | null;
   remoteMtime: number | null;
   size?: number;
@@ -71,6 +73,7 @@ export interface SyncPlan {
   unchanged: SyncAction[];
   staleMetadata: string[];        // Paths gone on both sides; metadata to drop
   unreadable: string[];           // Could not stat locally or HEAD remotely; left alone this sync
+  duplicateNames: string[];       // Subset of unreadable: same name twice in different Unicode forms
   excludedCount: number;
   localFileCount: number;
   remoteFileCount: number;
@@ -95,6 +98,8 @@ export type ConflictResolutionChoice = 'keep_local' | 'keep_remote' | 'keep_newe
  */
 export interface ConflictResolution {
   path: string;
+  localPath?: string;       // As in SyncAction; filled in from the fresh analysis before execution
+  remotePath?: string;
   choice: ConflictResolutionChoice;
   localMtime: number;
   remoteMtime: number;

@@ -1,0 +1,38 @@
+# QStorage Sync beta test checklist
+
+Thank you for testing. This takes about 15 minutes. Please use a **test vault and a test bucket prefix**, not your real notes. QStorage Sync keeps deleted notes recoverable (in the vault `.trash/` folder and under `<prefix>.trash/` in the bucket), but this is a beta.
+
+You need two devices that sync the same bucket and prefix, for example your phone and a computer. "Sync" below means the ribbon icon or the **Sync Now** command, then **Proceed**.
+
+## Before you start
+
+1. Install the beta build on both devices and enter the same Access Key, Secret Key, Bucket and Bucket Prefix (for example `beta-test/`).
+2. Press **Test Connection** on both. It must say the bucket is readable and writable.
+3. Note your device model, operating system version and Obsidian version (Settings, About).
+
+## Checks
+
+| # | Do this | It passes if |
+|---|---------|--------------|
+| 1 | Create a note on the phone, sync the phone, then sync the computer | The note appears on the computer |
+| 2 | Create a note called `Città é perché.md` in a folder called `Ünïcode` on the phone, sync both devices twice | Exactly one copy on each device; the second sync on each says nothing to do |
+| 3 | Edit that note on the computer, sync the computer, then sync the phone | The phone shows the edit, still only one copy |
+| 4 | Delete a note on the phone, sync the phone, then sync the computer | Gone on both; a copy is in the computer's `.trash/` folder |
+| 5 | Edit the same note on both devices, sync the computer, then the phone, choose **Keep both** | Both versions end up on both devices (one named `...-conflict-<date>`) |
+| 6 | Turn on **Enable Auto-Sync** on the phone, edit a note on the computer and sync it, then wait with Obsidian open on the phone | The change arrives within the check interval (5 minutes by default) |
+| 7 | With auto-sync on, edit a note on the phone, switch to another app straight away, come back after 2 minutes | The status bar does not stay on "Syncing"; the edit reaches the computer; no duplicate or lost text |
+| 8 | Turn on airplane mode and sync the phone | A clear network error; nothing is deleted. Turn airplane mode off: the next sync completes |
+| 9 | Add a photo or PDF of about 20 MB on the computer, sync both | It opens on the phone, same size |
+| 10 | iPhone with an iCloud vault only: let iOS offload some notes (or open the vault on a fresh device), then sync | No notes are deleted or emptied; files that are not downloaded yet are listed as "could not be checked" |
+
+## Reporting a problem
+
+1. Open **Settings, QStorage Sync, Troubleshooting** and press **Copy diagnostic report**. If copying is not allowed on your device, a window opens with the report to select and copy by hand.
+2. Read it before posting. Your keys, bucket name and bucket prefix are removed, but **file names from the log are included**. Edit out any you do not want to share.
+3. Open an issue with: the check number, what you did, what happened, what you expected, and the report.
+
+Please also report a pass: "all checks passed on iPhone 13, iOS 17.5, Obsidian 1.7.3" is just as useful.
+
+---
+
+_Last updated: 2026-11-28_

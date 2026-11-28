@@ -21,6 +21,9 @@
  * Without sync history (new device, Force Full Sync, new prefix), a file that
  * exists on both sides is never overwritten blindly: identical content is
  * recorded as in sync, differing content becomes a conflict.
+ *
+ * Files are identified by their canonical (NFC) path, see path-names.ts. Each
+ * action also carries the exact on-disk name and bucket key to act on.
  */
 
 import type { Vault } from 'obsidian';
@@ -29,6 +32,8 @@ import type { SyncMetadataManager } from './sync-metadata';
 import type { ExclusionEngine } from './exclusion';
 import type { FileMetadata, SyncPlan, SyncAction } from './sync-types';
 import { withRetry } from './error-handler';
+import { logger } from './logger';
+import { canonicalPath, icloudPlaceholderPath, FolderNames } from './path-names';
 
 // Tolerance for mtime comparison (filesystem rounding)
 export const MTIME_TOLERANCE_MS = 1000;
@@ -40,11 +45,13 @@ export const LEGACY_METADATA_KEY = '.sync-metadata.json';
 export const WRITE_TEST_KEY = '.qstorage-sync-write-test';
 
 interface LocalFileInfo {
+  path: string;   // exact name on disk
   mtime: number;
   size: number;
 }
 
 interface RemoteFileInfo {
+  key: string;    // exact key in the bucket, relative to the prefix
   lastModified: Date;
   size: number;
 }
@@ -88,21 +95,23 @@ export class SyncAnalyzer {
   ) {}
 
   async analyze(): Promise<SyncPlan> {
-    const { files: localFiles, unreadable: localUnreadable } = await this.gatherLocalFiles();
-    const remoteFiles = await this.gatherRemoteFiles();
+    const { files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders } = await this.gatherLocalFiles();
+    const { files: remoteFiles, duplicates: remoteDuplicates } = await this.gatherRemoteFiles();
     const syncState = this.metadataManager.getState();
+    const duplicateNames = new Set([...localDuplicates, ...remoteDuplicates]);
 
     const allPaths = new Set<string>([
       ...localFiles.keys(),
       ...remoteFiles.keys(),
       ...Object.keys(syncState.files).filter(p => !this.exclusionEngine.isExcluded(p)),
+      ...duplicateNames,
     ]);
 
     // Remote mtime is needed whenever there is something to compare it with.
     const pathsNeedingRemoteMtime = new Set([...allPaths].filter(
       p => remoteFiles.has(p) && (localFiles.has(p) || syncState.files[p] !== undefined)
     ));
-    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime]);
+    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime], remoteFiles);
 
     // No history, both sides present, same size, different mtimes: compare bytes.
     const contentChecks = [...allPaths].filter(p => {
@@ -110,7 +119,7 @@ export class SyncAnalyzer {
       return !syncState.files[p] && local !== undefined && remote !== undefined && r !== undefined
         && local.size === remote.size && !mtimesEqual(local.mtime, r);
     });
-    const sameContent = await this.compareContents(contentChecks, localFiles, remoteMtimes);
+    const sameContent = await this.compareContents(contentChecks, localFiles, remoteFiles, remoteMtimes);
 
     const plan: SyncPlan = {
       uploads: [],
@@ -121,6 +130,7 @@ export class SyncAnalyzer {
       unchanged: [],
       staleMetadata: [],
       unreadable: [],
+      duplicateNames: [],
       excludedCount: 0,
       localFileCount: localFiles.size,
       remoteFileCount: remoteFiles.size,
@@ -129,6 +139,14 @@ export class SyncAnalyzer {
     };
 
     for (const path of allPaths) {
+      // Two names that differ only in Unicode form: acting on either could
+      // overwrite or delete the other. Leave both alone until one is renamed.
+      if (duplicateNames.has(path)) {
+        logger.warn(`"${path}" exists twice with different Unicode forms of the same name; skipped. Rename one of them.`);
+        plan.duplicateNames.push(path);
+        plan.unreadable.push(path);
+        continue;
+      }
       // A file that could not be stat'ed is not "missing": never turn it into a deletion.
       if (localUnreadable.has(path)) {
         plan.unreadable.push(path);
@@ -156,7 +174,18 @@ export class SyncAnalyzer {
       }
 
       const action = this.classifyFile(path, local, remote, remoteMtime, metadata, sameContent.get(path));
+      action.localPath = local ? local.path : folders.resolveNewFile(path);
+      action.remotePath = remote ? remote.key : path;
       if (action.type === 'unchanged' && action.reason.startsWith('skipped:')) {
+        plan.unreadable.push(path);
+        continue;
+      }
+      // iOS: an iCloud file that is not downloaded is a hidden ".name.icloud"
+      // placeholder, invisible to Obsidian. It is not a deletion, and writing
+      // the file next to its placeholder would make iCloud create a duplicate.
+      if (!local && (action.type === 'delete_remote' || action.type === 'download')
+        && await this.isCloudPlaceholder(action.localPath)) {
+        logger.warn(`${path} is not downloaded from iCloud yet; left alone.`);
         plan.unreadable.push(path);
         continue;
       }
@@ -182,30 +211,59 @@ export class SyncAnalyzer {
     return plan;
   }
 
-  private async gatherLocalFiles(): Promise<{ files: Map<string, LocalFileInfo>; unreadable: Set<string> }> {
+  private async isCloudPlaceholder(localPath: string): Promise<boolean> {
+    try {
+      return await this.vault.adapter.exists(icloudPlaceholderPath(localPath));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Local files keyed by canonical path. */
+  private async gatherLocalFiles(): Promise<{
+    files: Map<string, LocalFileInfo>;
+    unreadable: Set<string>;
+    duplicates: Set<string>;
+    folders: FolderNames;
+  }> {
     const files = new Map<string, LocalFileInfo>();
     const unreadable = new Set<string>();
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    const folders = new FolderNames();
     for (const file of this.vault.getFiles()) {
       if (this.exclusionEngine.isExcluded(file.path)) continue;
+      folders.addFile(file.path);
+      const canonical = canonicalPath(file.path);
+      if (seen.has(canonical)) {
+        duplicates.add(canonical);
+        continue;
+      }
+      seen.add(canonical);
       let stat = null;
       try {
         stat = await this.vault.adapter.stat(file.path);
       } catch (error) {
-        console.warn(`[QStorage Sync] Could not stat ${file.path}:`, error);
+        logger.warn(`Could not stat ${file.path}:`, error);
       }
       if (!stat) {
-        unreadable.add(file.path);
+        unreadable.add(canonical);
         continue;
       }
-      files.set(file.path, { mtime: stat.mtime, size: stat.size });
+      files.set(canonical, { path: file.path, mtime: stat.mtime, size: stat.size });
     }
-    return { files, unreadable };
+    for (const canonical of duplicates) {
+      files.delete(canonical);
+      unreadable.delete(canonical);
+    }
+    return { files, unreadable, duplicates, folders };
   }
 
   /** For each path, whether local and remote bytes are identical (absent = could not compare). */
   private async compareContents(
     paths: string[],
     localFiles: Map<string, LocalFileInfo>,
+    remoteFiles: Map<string, RemoteFileInfo>,
     remoteMtimes: Map<string, number>
   ): Promise<Map<string, ContentMatch>> {
     const result = new Map<string, ContentMatch>();
@@ -222,41 +280,51 @@ export class SyncAnalyzer {
         return;
       }
       try {
-        const localBytes = new Uint8Array(await this.vault.adapter.readBinary(path));
-        const { content } = await withRetry(() => this.transferManager.downloadFile(path));
+        const localBytes = new Uint8Array(await this.vault.adapter.readBinary(local.path));
+        const remoteKey = remoteFiles.get(path)!.key;
+        const { content } = await withRetry(() => this.transferManager.downloadFile(remoteKey));
         const remoteBytes = new Uint8Array(content);
         const same = localBytes.length === remoteBytes.length && localBytes.every((b, i) => b === remoteBytes[i]);
         this.compareCache.set(key, same);
         result.set(path, same);
       } catch (error) {
-        console.warn(`[QStorage Sync] Could not compare ${path}:`, error);
+        logger.warn(`Could not compare ${path}:`, error);
       }
     });
     await this.transferManager.executeWithConcurrency(tasks, 3);
     return result;
   }
 
-  private async gatherRemoteFiles(): Promise<Map<string, RemoteFileInfo>> {
+  /** Remote objects keyed by canonical path. */
+  private async gatherRemoteFiles(): Promise<{ files: Map<string, RemoteFileInfo>; duplicates: Set<string> }> {
     const remoteFiles = new Map<string, RemoteFileInfo>();
+    const duplicates = new Set<string>();
     const files = await withRetry(() => this.transferManager.listRemoteFiles());
     for (const file of files) {
-      const path = file.key;
+      const key = file.key;
       // Skip folder markers (created by some S3 consoles) and the legacy backup.
-      if (path === '' || path.endsWith('/') || path === LEGACY_METADATA_KEY || path === WRITE_TEST_KEY) continue;
-      if (this.exclusionEngine.isExcluded(path)) continue;
-      remoteFiles.set(path, { lastModified: file.lastModified, size: file.size });
+      if (key === '' || key.endsWith('/') || key === LEGACY_METADATA_KEY || key === WRITE_TEST_KEY) continue;
+      if (this.exclusionEngine.isExcluded(key)) continue;
+      const canonical = canonicalPath(key);
+      if (remoteFiles.has(canonical) || duplicates.has(canonical)) {
+        duplicates.add(canonical);
+        remoteFiles.delete(canonical);
+        continue;
+      }
+      remoteFiles.set(canonical, { key, lastModified: file.lastModified, size: file.size });
     }
-    return remoteFiles;
+    return { files: remoteFiles, duplicates };
   }
 
-  private async getRemoteMtimes(paths: string[]): Promise<Map<string, number>> {
+  private async getRemoteMtimes(paths: string[], remoteFiles: Map<string, RemoteFileInfo>): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
     const tasks = paths.map(path => async () => {
       try {
-        const result = await withRetry(() => this.transferManager.headFile(path));
+        const key = remoteFiles.get(path)!.key;
+        const result = await withRetry(() => this.transferManager.headFile(key));
         if (result) mtimes.set(path, result.remoteMtime);
       } catch (error) {
-        console.warn(`[QStorage Sync] Failed to get remote mtime for ${path}:`, error);
+        logger.warn(`Failed to get remote mtime for ${path}:`, error);
       }
     });
     await this.transferManager.executeWithConcurrency(tasks, 3);

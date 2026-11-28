@@ -2,6 +2,7 @@ import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand }
 import { classifyS3Error } from './error-handler';
 import { WRITE_TEST_KEY } from './sync-analyzer';
 import { ObsidianHttpHandler } from './obsidian-http-handler';
+import { logger } from './logger';
 
 const QSTORAGE_ENDPOINT = 'https://qstorage.quilibrium.com';
 const QSTORAGE_REGION = 'q-world-1';
@@ -84,7 +85,7 @@ export async function testConnection(
       }));
       await client.send(new DeleteObjectCommand({ Bucket: params.bucketName.trim(), Key: probeKey }));
     } catch (error: any) {
-      console.error('[QStorage Sync] Test Connection upload check failed:', error);
+      logger.error('Test Connection upload check failed:', error);
       return {
         success: false,
         message: `Bucket '${params.bucketName}' is readable, but uploading failed: ${classifyS3Error(error).message}`,

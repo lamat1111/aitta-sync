@@ -1,5 +1,6 @@
 // Minimal stand-in for the obsidian module, which only exists inside the app.
 class Notice { constructor() {} }
+class Modal { constructor(app) { this.app = app; } open() {} close() {} }
 
 /**
  * requestUrl modelled on Obsidian's: resolves with { status, headers,
@@ -8,6 +9,9 @@ class Notice { constructor() {} }
  */
 const stub = {
   Notice,
+  Modal,
+  apiVersion: '1.7.3',
+  Platform: { isDesktop: true, isMobile: false, isDesktopApp: true, isMobileApp: false, isIosApp: false, isAndroidApp: false, isPhone: false, isTablet: false, isMacOS: false, isWin: true },
   transport: null,
   async requestUrl(param) {
     const p = typeof param === 'string' ? { url: param } : param;

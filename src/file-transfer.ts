@@ -11,6 +11,7 @@ import {
   AbortMultipartUploadCommand,
   CopyObjectCommand,
 } from '@aws-sdk/client-s3';
+import { logger } from './logger';
 
 const MULTIPART_THRESHOLD_BYTES = 50 * 1024 * 1024; // 50MB
 const PART_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
@@ -196,7 +197,7 @@ export class FileTransferManager {
           await client.send(abortCommand);
         } catch (abortError) {
           // Log abort failure but throw original error
-          console.error('Failed to abort multipart upload:', abortError);
+          logger.error('Failed to abort multipart upload:', abortError);
         }
       }
       throw error;

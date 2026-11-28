@@ -36,7 +36,8 @@ const context = await esbuild.context({
     ...builtins
   ],
   format: 'cjs',
-  target: 'es2020',
+  // Safari 14 = the oldest iOS WebKit we design for; esbuild lowers newer syntax.
+  target: ['es2020', 'safari14'],
   logLevel: 'info',
   sourcemap: prod ? false : 'inline',
   treeShaking: true,

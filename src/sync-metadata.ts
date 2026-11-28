@@ -16,8 +16,30 @@
 
 import type QStorageSyncPlugin from './main';
 import type { SyncState, FileMetadata } from './sync-types';
+import { logger } from './logger';
+import { canonicalPath } from './path-names';
 
 const STATE_VERSION = 2;
+
+/**
+ * Key sync history by canonical (NFC) path. State written before that may hold
+ * an NFD key (iOS, macOS). If two entries collapse into one name, both are
+ * dropped: no history means a first-sync comparison, which never deletes.
+ */
+function canonicalFiles(files: Record<string, FileMetadata>): Record<string, FileMetadata> {
+  const out: Record<string, FileMetadata> = {};
+  const clashes = new Set<string>();
+  for (const [key, meta] of Object.entries(files)) {
+    const path = canonicalPath(key);
+    if (path in out) clashes.add(path);
+    out[path] = { ...meta, path };
+  }
+  for (const path of clashes) {
+    logger.warn(`Sync history for "${path}" existed under two Unicode forms; dropped, it will be compared afresh.`);
+    delete out[path];
+  }
+  return out;
+}
 
 export class SyncMetadataManager {
   private state: SyncState | null = null;
@@ -50,12 +72,13 @@ export class SyncMetadataManager {
     try {
       const state = JSON.parse(content) as SyncState;
       if (state.target !== target || typeof state.files !== 'object' || state.files === null) {
-        console.log('[QStorage Sync] Sync state belongs to another bucket/prefix or an older version; starting fresh.');
+        logger.info('Sync state belongs to another bucket/prefix or an older version; starting fresh.');
         return this.createEmptyState();
       }
+      state.files = canonicalFiles(state.files);
       return state;
     } catch (error) {
-      console.warn('[QStorage Sync] Failed to parse local sync state; starting fresh:', error);
+      logger.warn('Failed to parse local sync state; starting fresh:', error);
       return this.createEmptyState();
     }
   }
@@ -73,11 +96,12 @@ export class SyncMetadataManager {
   }
 
   getFileMetadata(path: string): FileMetadata | undefined {
-    return this.getState().files[path];
+    return this.getState().files[canonicalPath(path)];
   }
 
   /** Update file metadata in memory. Caller must call saveLocal() after batch updates. */
-  updateFileMetadata(path: string, metadata: Partial<FileMetadata>): void {
+  updateFileMetadata(rawPath: string, metadata: Partial<FileMetadata>): void {
+    const path = canonicalPath(rawPath);
     const state = this.getState();
     const existing = state.files[path] || {
       path,
@@ -92,7 +116,7 @@ export class SyncMetadataManager {
 
   /** Remove file metadata in memory. Caller must call saveLocal() after batch updates. */
   removeFileMetadata(path: string): void {
-    delete this.getState().files[path];
+    delete this.getState().files[canonicalPath(path)];
   }
 
   getState(): SyncState {

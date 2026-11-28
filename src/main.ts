@@ -5,6 +5,8 @@ import { SyncPreviewModal } from './sync-preview-modal';
 import { SyncStatusBar } from './status-bar';
 import { AutoSyncManager } from './auto-sync';
 import { normalizeBucketPrefix } from './qstorage-client';
+import { logger } from './logger';
+import type { LastSyncInfo } from './diagnostics';
 
 const REINIT_DELAY_MS = 1000;
 
@@ -13,6 +15,8 @@ export default class QStorageSyncPlugin extends Plugin {
   syncEngine: SyncEngine | null = null;
   statusBar: SyncStatusBar | null = null;
   autoSyncManager: AutoSyncManager | null = null;
+  /** Shown in the diagnostic report. In memory only: resets when Obsidian restarts. */
+  lastSync: LastSyncInfo | null = null;
 
   private reinitTimer: ReturnType<typeof setTimeout> | null = null;
   private reinitChain: Promise<void> = Promise.resolve();
@@ -39,7 +43,8 @@ export default class QStorageSyncPlugin extends Plugin {
       () => {
         // Not persisted: after a restart auto-sync re-analyzes and pauses
         // again if the conflict or mass deletion is still there.
-      }
+      },
+      summary => this.recordSync('auto', summary)
     );
     this.autoSyncManager.setPollInterval(this.settings.pullIntervalMinutes);
 
@@ -88,7 +93,7 @@ export default class QStorageSyncPlugin extends Plugin {
   /** Rebuild the sync engine from current settings. Calls are serialized. */
   reinitializeSyncEngine(): Promise<void> {
     this.reinitChain = this.reinitChain.then(() => this.doReinitialize()).catch(error => {
-      console.error('[QStorage Sync] Failed to initialize sync engine:', error);
+      logger.error('Failed to initialize sync engine:', error);
       this.statusBar?.setStatus('error', 'Initialization failed');
     });
     return this.reinitChain;
@@ -142,6 +147,10 @@ export default class QStorageSyncPlugin extends Plugin {
       this.autoSyncManager.enable();
       if (this.autoSyncManager.isPaused()) this.statusBar?.setStatus('paused');
     }
+  }
+
+  recordSync(trigger: 'manual' | 'auto', summary: string): void {
+    this.lastSync = { at: Date.now(), trigger, summary };
   }
 
   /** After a successful manual sync, lift a pause that auto-sync imposed on itself. */

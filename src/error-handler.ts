@@ -42,7 +42,8 @@ export function classifyS3Error(error: any): ErrorClassification {
   ) {
     return {
       type: S3ErrorType.AUTH,
-      message: 'Authentication failed. Check your credentials in settings.',
+      // Keep the S3 code: SignatureDoesNotMatch with correct keys points at a transport problem.
+      message: `Authentication failed (${error.Code || error.name || 'HTTP 403'}). Check your credentials in settings.`,
       retryable: false,
     };
   }
@@ -82,9 +83,12 @@ export function classifyS3Error(error: any): ErrorClassification {
     error.message?.toLowerCase().includes('fetch failed') ||
     error.message?.toLowerCase().includes('network')
   ) {
+    // Keep the transport's own reason (e.g. "net::ERR_CONNECTION_RESET"):
+    // on mobile there is no console to find it otherwise.
+    const detail = error.name === 'NetworkError' && error.message ? ` (${error.message.replace(/^Network error:\s*/, '')})` : '';
     return {
       type: S3ErrorType.NETWORK,
-      message: 'Network error. Check your internet connection.',
+      message: `Network error${detail}. Check your internet connection.`,
       retryable: true,
     };
   }

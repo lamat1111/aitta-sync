@@ -3,28 +3,12 @@
  * Custom styles for the plugin UI
  */
 
-/* QStorage endpoint/region info display */
-.qstorage-info {
-  color: var(--text-muted);
-  font-size: 0.85em;
-  margin-bottom: 0.5em;
-}
-
-/* Test connection result display */
-.qstorage-test-result {
-  margin-top: 8px;
-  padding: 8px 12px;
-  border-radius: 4px;
-  font-size: 0.9em;
-}
-
-.qstorage-test-success {
-  background: var(--background-modifier-success);
+/* Test connection result, shown in the setting description */
+.qstorage-test-success-text {
   color: var(--text-success);
 }
 
-.qstorage-test-error {
-  background: var(--background-modifier-error);
+.qstorage-test-error-text {
   color: var(--text-error);
 }
 
@@ -173,24 +157,10 @@
   font-weight: 500;
 }
 
-.qstorage-conflict-options {
-  margin-top: 0.5em;
-}
-
-.qstorage-conflict-options label {
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-  font-size: 0.9em;
-}
-
-.qstorage-conflict-options select {
-  flex: 1;
-  padding: 0.4em;
-  border-radius: 4px;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  color: var(--text-normal);
+/* Resolution dropdown: native Setting row inside the card */
+.qstorage-conflict-card .setting-item {
+  padding-bottom: 0;
+  border-top: none;
 }
 
 /* Mass-deletion confirmation in the sync preview */

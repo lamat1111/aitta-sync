@@ -190,7 +190,11 @@ export class AutoSyncManager {
       if (result.downloaded > 0) parts.push(`${result.downloaded} downloaded`);
       if (result.deleted > 0) parts.push(`${result.deleted} deleted remotely`);
       if (result.trashedLocally > 0) parts.push(`${result.trashedLocally} moved to .trash`);
-      if (result.errors.length > 0) parts.push(`${result.errors.length} failed`);
+      if (result.errors.length > 0) {
+        // On mobile there is no console: name the first failure in the notice.
+        const first = result.errors[0];
+        parts.push(`${result.errors.length} failed (${first.path}: ${first.error})`);
+      }
       if (parts.length > 0) new Notice(`Auto-sync: ${parts.join(', ')}`, 3000); // AUTO-08
 
       if (result.skipped.length > 0) this.rerunRequested = true;

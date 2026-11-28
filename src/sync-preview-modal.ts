@@ -175,7 +175,7 @@ export class SyncPreviewModal extends Modal {
       const errors = [...result.errors, ...(conflictResult?.errors ?? [])];
       const skipped = [...result.skipped, ...(conflictResult?.skipped ?? [])];
       if (skipped.length > 0) message += ` (${skipped.length} skipped: changed during sync, run Sync again)`;
-      if (errors.length > 0) message += ` (${plural(errors.length, 'error')}, see console)`;
+      if (errors.length > 0) message += ` (${plural(errors.length, 'error')})`;
       for (const e of errors) console.error(`[QStorage Sync] ${e.path}: ${e.error}`);
       for (const s of skipped) console.warn(`[QStorage Sync] skipped ${s.path}: ${s.reason}`);
 
@@ -193,11 +193,42 @@ export class SyncPreviewModal extends Modal {
         this.plugin.updateSyncStatus('synced');
         await this.plugin.onManualSyncSucceeded();
       }
+
+      // Mobile has no developer console: show what went wrong right here.
+      if (errors.length > 0 || skipped.length > 0 || result.unreadable.length > 0) {
+        this.renderProblems(message, errors, skipped, result.unreadable);
+        return;
+      }
     } catch (error: any) {
       new Notice(`Sync failed: ${error?.message || 'Unknown error'}`);
       this.plugin.updateSyncStatus('error', error?.message || 'Sync failed');
+      this.renderProblems('Sync failed', [{ path: '(whole sync)', error: error?.message || 'Unknown error' }], [], []);
+      return;
     }
     this.close();
+  }
+
+  private renderProblems(
+    summary: string,
+    errors: Array<{ path: string; error: string }>,
+    skipped: Array<{ path: string; reason: string }>,
+    unreadable: string[]
+  ) {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl('h2', { text: 'Sync finished with problems' });
+    contentEl.createDiv({ cls: 'qstorage-sync-summary', text: summary });
+    if (errors.length > 0) {
+      this.renderSection(contentEl, 'Failed', errors.length, errors.map(e => ({ path: e.path, reason: e.error })), false, true);
+    }
+    if (skipped.length > 0) {
+      this.renderSection(contentEl, 'Skipped (sync again)', skipped.length, skipped.map(s => ({ path: s.path, reason: s.reason })), false);
+    }
+    if (unreadable.length > 0) {
+      this.renderSection(contentEl, 'Could not be checked', unreadable.length, unreadable.map(p => ({ path: p, reason: 'could not read file info; retried next sync' })), false, true);
+    }
+    const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+    buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
   }
 
   onClose() {

@@ -3,10 +3,16 @@
  * one in-memory bucket and run the plugin's real analyzer and engine.
  * Run with `npm test`.
  */
+import './setup-dom';
 import { test } from 'node:test';
+import { S3Client, GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { classifyS3Error, S3ErrorType } from '../../src/error-handler';
 import assert from 'node:assert/strict';
 import { FakeS3, FakeVault, makeDevice, sync, count, tick, NO_CHANGES } from './fakes';
 import { AutoSyncManager } from '../../src/auto-sync';
+import { ObsidianHttpHandler, buildUrl } from '../../src/obsidian-http-handler';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const obsidianStub: any = require('obsidian');
 import { normalizeBucketPrefix } from '../../src/qstorage-client';
 import { isMassDeletion, MAX_COMPARE_BYTES } from '../../src/sync-analyzer';
 import { resolveRemoteMtime } from '../../src/file-transfer';
@@ -429,6 +435,166 @@ test('concurrent syncs are serialized (no double execution)', async () => {
   const uploaded = [r1, r2].reduce((n, r) => n + (r.kind === 'synced' ? r.result.uploaded : 0), 0);
   assert.equal(uploaded, 4);
   assert.equal(r2.kind, 'nothing');
+});
+
+test('requestUrl handler: URL, headers, body and response mapping', async () => {
+  assert.equal(
+    buildUrl({ method: 'GET', protocol: 'https:', hostname: 'h.example', path: '/b/a%20b.md', headers: {},
+      query: { 'list-type': '2', prefix: "vault/it's (1)", 'continuation-token': 'a+b/c=', uploads: null } }),
+    "https://h.example/b/a%20b.md?continuation-token=a%2Bb%2Fc%3D&list-type=2&prefix=vault%2Fit%27s%20%281%29&uploads"
+  );
+
+  let seen: any = null;
+  obsidianStub.transport = async (p: any) => {
+    seen = p;
+    return { status: 200, headers: { ETag: '"abc"', 'X-Amz-Meta-Mtime': '123' }, arrayBuffer: new TextEncoder().encode('hello').buffer };
+  };
+  try {
+    const handler = new ObsidianHttpHandler();
+    const { response } = await handler.handle({
+      method: 'PUT', protocol: 'https:', hostname: 'h.example', path: '/b/k', headers: {
+        host: 'h.example', 'content-length': '3', 'Content-Type': 'application/octet-stream', 'x-amz-meta-mtime': '123', authorization: 'sig',
+      }, body: new Uint8Array([1, 2, 3]).subarray(1),
+    });
+    assert.equal(seen.method, 'PUT');
+    assert.equal(seen.contentType, 'application/octet-stream', 'signed Content-Type passed explicitly (mobile)');
+    assert.equal(seen.throw, false, 'SDK must see 4xx/5xx responses to classify errors');
+    assert.deepEqual(Object.keys(seen.headers).sort(), ['Content-Type', 'authorization', 'x-amz-meta-mtime']);
+    assert.deepEqual([...new Uint8Array(seen.body)], [2, 3], 'only the viewed bytes are sent');
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['x-amz-meta-mtime'], '123', 'header names lower-cased for the SDK');
+    assert.ok(response.body instanceof ReadableStream);
+    assert.equal(await new Response(response.body as ReadableStream).text(), 'hello');
+
+    const head = await handler.handle({ method: 'HEAD', protocol: 'https:', hostname: 'h.example', path: '/b/k', headers: {} });
+    assert.equal((await new Response(head.response.body as ReadableStream).arrayBuffer()).byteLength, 0);
+  } finally {
+    obsidianStub.transport = null;
+  }
+});
+
+// CRC32 (IEEE), base64 of the big-endian value, as in x-amz-checksum-crc32.
+function crc32Base64(bytes: Uint8Array): string {
+  let crc = 0xffffffff;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  crc = (crc ^ 0xffffffff) >>> 0;
+  const out = new Uint8Array([crc >>> 24, (crc >>> 16) & 255, (crc >>> 8) & 255, crc & 255]);
+  return btoa(String.fromCharCode(...out));
+}
+
+function sdkClient(timeoutMs?: () => number) {
+  return new S3Client({
+    endpoint: 'https://qstorage.example', region: 'q-world-1', forcePathStyle: true,
+    credentials: { accessKeyId: 'AKIATEST', secretAccessKey: 'secret' },
+    requestHandler: new ObsidianHttpHandler(timeoutMs) as any,
+    maxAttempts: 1,
+  });
+}
+
+test('requestUrl handler through the real SDK: checksummed download, S3 errors, network failures, timeout', { timeout: 15_000 }, async () => {
+  try {
+    // A download carrying a checksum header must still be readable (Blob bodies broke this).
+    const body = new TextEncoder().encode('note text');
+    obsidianStub.transport = async () => ({
+      status: 200,
+      headers: { 'Content-Length': String(body.byteLength), 'x-amz-checksum-crc32': crc32Base64(body), 'x-amz-meta-mtime': '42' },
+      arrayBuffer: body.slice().buffer,
+    });
+    const got = await sdkClient().send(new GetObjectCommand({ Bucket: 'b', Key: 'k.md', ChecksumMode: 'ENABLED' }));
+    assert.equal(await got.Body!.transformToString(), 'note text');
+    assert.equal(got.Metadata?.mtime, '42');
+
+    // An S3 XML error becomes a classified S3 error.
+    obsidianStub.transport = async () => ({
+      status: 403,
+      headers: { 'content-type': 'application/xml' },
+      arrayBuffer: new TextEncoder().encode('<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>denied</Message></Error>').buffer,
+    });
+    await assert.rejects(sdkClient().send(new ListObjectsV2Command({ Bucket: 'b' })), (e: any) => {
+      assert.equal(classifyS3Error(e).type, S3ErrorType.AUTH);
+      return true;
+    });
+
+    // A transport failure (as Electron reports it) is a retryable network error.
+    obsidianStub.transport = async () => { throw new Error('net::ERR_CONNECTION_REFUSED'); };
+    await assert.rejects(sdkClient().send(new ListObjectsV2Command({ Bucket: 'b' })), (e: any) => {
+      const c = classifyS3Error(e);
+      assert.equal(c.type, S3ErrorType.NETWORK);
+      assert.equal(c.retryable, true);
+      assert.match(c.message, /net::ERR_CONNECTION_REFUSED/, 'the real reason reaches the UI');
+      return true;
+    });
+
+    // A request that never answers times out instead of hanging the sync queue.
+    obsidianStub.transport = () => new Promise(() => {});
+    await assert.rejects(sdkClient(() => 50).send(new ListObjectsV2Command({ Bucket: 'b' })), (e: any) => {
+      assert.equal(classifyS3Error(e).type, S3ErrorType.NETWORK);
+      return true;
+    });
+  } finally {
+    obsidianStub.transport = null;
+  }
+});
+
+test('plugin bundle loads nothing from Node (required for Obsidian mobile)', () => {
+  const fs = require('fs');
+  const bundle: string = fs.readFileSync('dist/main.js', 'utf8');
+  // The lookbehind skips require(...) quoted inside SDK error message strings.
+  const required = [...new Set([...bundle.matchAll(/(?<![[\w.$])require\("([^"]+)"\)/g)].map(m => m[1]))];
+  assert.deepEqual(required, ['obsidian'], 'run npm run build first');
+});
+
+test('Android: a HEAD that cannot report "not found" still lets new files upload and deletes propagate', async () => {
+  const s3 = new FakeS3();
+  s3.androidHead = true;
+  const phone = new FakeVault(), pc = new FakeVault();
+  pc.edit('pc.md', 'from pc');
+  const PC = await makeDevice(s3, pc), PHONE = await makeDevice(s3, phone);
+  await sync(PC); tick();
+  phone.edit('Phone test.md', 'from phone'); tick();
+  const first = await sync(PHONE); tick();
+  assert.deepEqual(first.result.errors, []);
+  assert.equal(first.result.uploaded, 1);
+  assert.equal(first.result.downloaded, 1);
+  assert.equal(s3.text('vault/Phone test.md'), 'from phone');
+  await sync(PC); tick();
+  assert.equal(pc.text('Phone test.md'), 'from phone');
+
+  pc.remove('pc.md');
+  await sync(PC); tick();
+  const del = await sync(PHONE);
+  assert.deepEqual(del.result.errors, []);
+  assert.equal(del.result.trashedLocally, 1);
+});
+
+test('Android: a failing HEAD is never read as "missing" when the file exists or the listing fails', async () => {
+  const s3 = new FakeS3();
+  const va = new FakeVault();
+  va.edit('x.md', 'v1');
+  const A = await makeDevice(s3, va);
+  await sync(A); tick();
+  const tm = (A as any).transferManager;
+
+  // The object exists but HEAD fails anyway: must stay an error.
+  const realSend = s3.send.bind(s3);
+  s3.send = async (cmd: any) => {
+    if (cmd.constructor.name.startsWith('HeadObjectCommand')) {
+      throw Object.assign(new Error('Network error: Stream closed'), { name: 'NetworkError' });
+    }
+    return realSend(cmd);
+  };
+  await assert.rejects(tm.headFile('x.md'), /Stream closed/);
+  s3.send = realSend;
+
+  // The object is missing but the confirming listing fails too: still an error.
+  s3.androidHead = true;
+  s3.listDown = true;
+  await assert.rejects(tm.headFile('missing.md'), /Stream closed/);
+  s3.listDown = false;
+  assert.equal(await tm.headFile('missing.md'), null);
 });
 
 test('helpers: prefix normalization, mass-deletion thresholds, remote mtime fallback', () => {

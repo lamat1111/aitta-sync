@@ -1,4 +1,7 @@
-import { S3Client, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { classifyS3Error } from './error-handler';
+import { WRITE_TEST_KEY } from './sync-analyzer';
+import { ObsidianHttpHandler } from './obsidian-http-handler';
 
 const QSTORAGE_ENDPOINT = 'https://qstorage.quilibrium.com';
 const QSTORAGE_REGION = 'q-world-1';
@@ -43,6 +46,8 @@ export function createQStorageClient(params: QStorageCredentials): S3Client {
     },
     // QStorage requires path-style URLs (confirmed via API testing)
     forcePathStyle: true,
+    // Obsidian's requestUrl: works on mobile and is not subject to CORS.
+    requestHandler: new ObsidianHttpHandler() as any,
   });
 }
 
@@ -67,9 +72,28 @@ export async function testConnection(
 
     await client.send(command);
 
+    // Reading is not enough: also check that uploads work (permissions,
+    // and the upload path through this platform's networking).
+    const probeKey = `${normalizeBucketPrefix(params.bucketPrefix)}${WRITE_TEST_KEY}`;
+    try {
+      await client.send(new PutObjectCommand({
+        Bucket: params.bucketName.trim(),
+        Key: probeKey,
+        Body: new TextEncoder().encode('write test, safe to delete'),
+        Metadata: { mtime: String(Date.now()) },
+      }));
+      await client.send(new DeleteObjectCommand({ Bucket: params.bucketName.trim(), Key: probeKey }));
+    } catch (error: any) {
+      console.error('[QStorage Sync] Test Connection upload check failed:', error);
+      return {
+        success: false,
+        message: `Bucket '${params.bucketName}' is readable, but uploading failed: ${classifyS3Error(error).message}`,
+      };
+    }
+
     return {
       success: true,
-      message: `Connected successfully! Bucket '${params.bucketName}' is accessible.`,
+      message: `Connected successfully! Bucket '${params.bucketName}' is readable and writable.`,
     };
   } catch (error: any) {
     // Parse error and return specific messages

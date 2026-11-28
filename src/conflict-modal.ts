@@ -5,9 +5,12 @@
  * how to resolve each conflict before sync proceeds.
  */
 
-import { App, Modal } from 'obsidian';
+import { App, Modal, Setting } from 'obsidian';
 import type { SyncAction } from './sync-types';
 import type { ConflictResolution, ConflictResolutionChoice } from './sync-types';
+
+// Keep both versions unless the user picks otherwise: no edit is lost by default.
+const DEFAULT_CHOICE: ConflictResolutionChoice = 'keep_both';
 
 export class ConflictResolutionModal extends Modal {
   private conflicts: SyncAction[];
@@ -23,9 +26,9 @@ export class ConflictResolutionModal extends Modal {
     this.conflicts = conflicts;
     this.onResolved = onResolved;
 
-    // Initialize all selections with default "keep_newer"
+    // Default to the choice that loses nothing
     for (const conflict of conflicts) {
-      this.selections.set(conflict.path, 'keep_newer');
+      this.selections.set(conflict.path, DEFAULT_CHOICE);
     }
   }
 
@@ -95,33 +98,22 @@ export class ConflictResolutionModal extends Modal {
       remoteLine.addClass('qstorage-conflict-newer');
     }
 
-    // Resolution options (using select dropdown)
-    const optionsEl = card.createDiv({ cls: 'qstorage-conflict-options' });
-
-    const label = optionsEl.createEl('label');
-    label.setText('Resolution: ');
-
-    const select = label.createEl('select');
-    select.addClass('dropdown');
-
-    const options: Array<{ value: ConflictResolutionChoice; label: string }> = [
-      { value: 'keep_newer', label: 'Keep Newer (auto-select)' },
-      { value: 'keep_local', label: 'Keep Local (upload)' },
-      { value: 'keep_remote', label: 'Keep Remote (download)' },
-      { value: 'keep_both', label: 'Keep Both (create conflict copy)' },
-    ];
-
-    for (const option of options) {
-      const optionEl = select.createEl('option', { text: option.label, value: option.value });
-      if (option.value === 'keep_newer') {
-        optionEl.setAttribute('selected', '');
-      }
-    }
-
-    select.addEventListener('change', () => {
-      const choice = select.value as ConflictResolutionChoice;
-      this.selections.set(conflict.path, choice);
-    });
+    // Obsidian's own dropdown component, so it renders like every other setting.
+    new Setting(card)
+      .setName('Resolution')
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions({
+            keep_both: 'Keep both (remote saved as a conflict copy)',
+            keep_newer: 'Keep newer (discard the older version)',
+            keep_local: 'Keep this device\'s version',
+            keep_remote: 'Keep the QStorage version',
+          })
+          .setValue(this.selections.get(conflict.path) ?? DEFAULT_CHOICE)
+          .onChange((value) => {
+            this.selections.set(conflict.path, value as ConflictResolutionChoice);
+          })
+      );
   }
 
   private formatDate(timestamp: number): string {

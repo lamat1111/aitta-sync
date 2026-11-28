@@ -32,6 +32,7 @@ Tests:
 
 - `npm test` runs `tests/sync/sync.test.ts`: simulated devices (in-memory vaults + an in-memory S3 in `tests/sync/fakes.ts`) drive the real analyzer and engine. Offline, ~1s. Add a scenario here for any sync behaviour change, and check it fails without the fix.
 - `npm run test:live` runs `tests/sync/live.test.ts` against real QStorage, under a throwaway prefix it deletes afterwards. Reads `QSTORAGE_*` from `.env`; skips if missing.
+- Tests bundle the AWS SDK browser build like the plugin; `tests/sync/setup-dom.ts` supplies `DOMParser` via `@xmldom/xmldom` (Obsidian has it natively).
 - `tests/*.js` are older standalone QStorage API probes (own `package.json`).
 
 ## Build Output
@@ -86,6 +87,7 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 - A file that cannot be checked (failed stat or HEAD) is left alone and reported, never treated as missing.
 - Every destructive or overwriting action re-checks the file right before acting and skips if it changed since analysis.
 - Auto-sync never executes plans with conflicts or a mass deletion (`isMassDeletion`).
+- All network calls go through `ObsidianHttpHandler` (Obsidian `requestUrl`, with a timeout) and the bundle is built with `platform: 'browser'`. The plugin must load on Obsidian mobile, which has no Node built-ins; `npm test` fails if `dist/main.js` requires anything but `obsidian` (run `npm run build` first).
 - QStorage reads CopyObject's `CopySource` literally (no URL decoding) and rejects non-ASCII there; see `canCopyServerSide` in `file-transfer.ts`.
 
 ## Important Conventions

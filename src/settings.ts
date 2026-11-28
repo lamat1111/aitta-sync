@@ -63,36 +63,21 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
 
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'QStorage Sync Settings' });
+    // Built only from Setting components so spacing follows Obsidian's own layout.
+    new Setting(containerEl)
+      .setName('Getting started')
+      .setDesc(createFragment((frag) => {
+        frag.appendText('You need a QStorage account and a bucket. ');
+        frag.createEl('a', { text: 'Open QConsole', href: 'https://qconsole.quilibrium.com' });
+        frag.appendText(' to create them, or read the ');
+        frag.createEl('a', { text: 'QStorage documentation', href: 'https://docs.quilibrium.com/docs/category/qstorage/' });
+        frag.appendText('.');
+      }));
 
-    // Getting Started section
-    containerEl.createEl('h3', { text: 'Getting Started' });
-
-    const descriptionEl = containerEl.createDiv({ cls: 'setting-item-description' });
-    descriptionEl.createEl('p', {
-      text: 'To use QStorage Sync, you need a QStorage account and bucket.',
-    });
-
-    const linksEl = descriptionEl.createDiv({ cls: 'qstorage-links' });
-    linksEl.createEl('a', {
-      text: 'Open QConsole to create your account and bucket',
-      href: 'https://qconsole.quilibrium.com',
-    });
-    linksEl.createEl('br');
-    linksEl.createEl('a', {
-      text: 'QStorage Documentation',
-      href: 'https://docs.quilibrium.com/docs/category/qstorage/',
-    });
-
-    containerEl.createDiv({ cls: 'setting-item-separator' });
-
-    // QStorage Connection section
-    containerEl.createEl('h3', { text: 'QStorage Connection' });
-
-    // Read-only endpoint and region info
-    const infoContainer = containerEl.createDiv({ cls: 'qstorage-info' });
-    infoContainer.createDiv({ text: 'Endpoint: https://qstorage.quilibrium.com' });
-    infoContainer.createDiv({ text: 'Region: q-world-1' });
+    new Setting(containerEl)
+      .setName('QStorage connection')
+      .setDesc('Endpoint https://qstorage.quilibrium.com, region q-world-1')
+      .setHeading();
 
     // Access Key ID
     new Setting(containerEl)
@@ -167,12 +152,19 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
       .setName('Test Connection')
       .setDesc('Verify your QStorage credentials and bucket access');
 
-    let testResultEl: HTMLDivElement;
+    const defaultTestDesc = 'Verify your QStorage credentials and bucket access';
+    const showTestResult = (text: string, ok: boolean) => {
+      // Shown in place of the description, right under the button.
+      testConnectionSetting.descEl.empty();
+      testConnectionSetting.descEl.createSpan({
+        text,
+        cls: ok ? 'qstorage-test-success-text' : 'qstorage-test-error-text',
+      });
+    };
 
     testConnectionSetting.addButton((button) =>
       button
         .setButtonText('Test Connection')
-        .setCta()
         .onClick(async () => {
           // Validate required fields
           if (!this.plugin.settings.accessKeyId || !this.plugin.settings.secretAccessKey || !this.plugin.settings.bucketName) {
@@ -184,10 +176,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           button.setDisabled(true);
           button.setButtonText('Testing...');
 
-          // Clear previous result
-          if (testResultEl) {
-            testResultEl.remove();
-          }
+          testConnectionSetting.setDesc(defaultTestDesc);
 
           try {
             const result = await testConnection({
@@ -200,19 +189,12 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
             // Show result via Notice
             new Notice(result.message);
 
-            // Show inline result
-            testResultEl = containerEl.createDiv({
-              cls: `qstorage-test-result ${result.success ? 'qstorage-test-success' : 'qstorage-test-error'}`,
-              text: result.message,
-            });
+            showTestResult(result.message, result.success);
           } catch (error: any) {
             const errorMsg = `Unexpected error: ${error.message || 'Unknown error'}`;
             new Notice(errorMsg);
 
-            testResultEl = containerEl.createDiv({
-              cls: 'qstorage-test-result qstorage-test-error',
-              text: errorMsg,
-            });
+            showTestResult(errorMsg, false);
           } finally {
             // Re-enable button
             button.setDisabled(false);
@@ -236,20 +218,15 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
         );
     }
 
-    // Sync Settings section
-    containerEl.createDiv({ cls: 'setting-item-separator' });
-    containerEl.createEl('h3', { text: 'Sync Settings' });
+    new Setting(containerEl).setName('Sync settings').setHeading();
 
-    // Show default exclusions as static text
-    containerEl.createDiv({
-      cls: 'setting-item-description',
-      text: 'Default exclusions (always active): ' + ExclusionEngine.getDefaultPatterns().join(', '),
-    });
-
-    // Exclude Patterns text area
     new Setting(containerEl)
       .setName('Exclude Patterns')
-      .setDesc('Files matching these patterns will never be synced. One pattern per line. Supports glob patterns (*.tmp, videos/**).')
+      .setDesc(createFragment((frag) => {
+        frag.appendText('Files matching these patterns are never synced. One pattern per line, glob syntax (*.tmp, videos/**).');
+        frag.createEl('br');
+        frag.appendText('Always excluded: ' + ExclusionEngine.getDefaultPatterns().join(', '));
+      }))
       .addTextArea((text) => {
         text
           .setPlaceholder('*.tmp\n.DS_Store\nvideos/**')
@@ -283,8 +260,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
 
     // Auto-Sync section (only show if credentials configured)
     if (this.plugin.isConfigured()) {
-      containerEl.createDiv({ cls: 'setting-item-separator' });
-      containerEl.createEl('h3', { text: 'Auto-Sync' });
+      new Setting(containerEl).setName('Auto-sync').setHeading();
 
       // Auto-Sync toggle
       new Setting(containerEl)
@@ -353,8 +329,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
 
     // Advanced section (only show if sync engine initialized)
     if (this.plugin.syncEngine) {
-      containerEl.createDiv({ cls: 'setting-item-separator' });
-      containerEl.createEl('h3', { text: 'Advanced' });
+      new Setting(containerEl).setName('Advanced').setHeading();
 
       // Force Full Sync (ADVN-01)
       const forceFullSyncSetting = new Setting(containerEl)
@@ -367,17 +342,18 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
       forceFullSyncSetting.addButton((button) =>
         button
           .setButtonText('Force Full Sync')
-          .setWarning()
           .onClick(async () => {
             if (!isAwaitingConfirmation) {
-              // First click: show confirmation prompt (ADVN-03)
+              // First click: turn red and ask for a second click (ADVN-03)
               isAwaitingConfirmation = true;
               button.setButtonText('Click again to confirm');
+              button.setWarning();
 
               // Reset after 3 seconds
               confirmationTimeout = window.setTimeout(() => {
                 isAwaitingConfirmation = false;
                 button.setButtonText('Force Full Sync');
+                button.buttonEl.removeClass('mod-warning');
                 confirmationTimeout = null;
               }, 3000);
             } else {
@@ -388,6 +364,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
               }
 
               isAwaitingConfirmation = false;
+              button.buttonEl.removeClass('mod-warning');
               button.setButtonText('Clearing...');
               button.setDisabled(true);
 

@@ -57,9 +57,10 @@ Access plugin settings: **Settings → QStorage Sync**
 
 **Bucket Prefix** (optional)
 - Organize multiple vaults in one bucket
-- Format: Folder-like path (e.g., `vault-personal/`)
+- Format: Folder-like name (e.g., `vault-personal`). A trailing `/` is added automatically
 - Use case: Store multiple vaults without separate buckets
-- Note: Changing prefix requires migration (see Advanced section)
+- Note: Sync history is kept per bucket and prefix. After changing the prefix, the next sync compares files from scratch; to move existing files, use migration (see Advanced section)
+- Changes to the connection fields apply about a second after you stop typing, or when you leave the field
 
 #### Connection Information
 
@@ -86,13 +87,12 @@ Access plugin settings: **Settings → QStorage Sync**
 
 #### Auto-Sync Toggle
 
-**Enable automatic sync on file change**
+**Enable Auto-Sync**
 - Default: **OFF** (must opt-in for safety)
-- When enabled: Syncs automatically after 3 seconds of inactivity
-- Debouncing: Waits for you to finish typing/editing
-- Trigger time: Within 5 seconds of file change
+- When enabled: Syncs when Obsidian starts, after file changes (3 seconds of inactivity, at most 5 seconds), and at a regular interval to pick up changes from other devices
+- Interval: "Check for changes from other devices" (every minute, 5 minutes (default), 15 minutes, hour, or never)
 - Behavior: Skips preview modal, syncs directly
-- Conflict handling: Pauses and shows notification if conflicts detected
+- Safety: Pauses instead of syncing when there are conflicts, or when a sync would delete many files at once. Open Sync Now to review; a successful manual sync resumes auto-sync
 
 **When to enable:**
 - You trust the sync logic
@@ -143,7 +143,7 @@ Access plugin settings: **Settings → QStorage Sync**
 **Why these defaults:**
 - `workspace.json` - Layout state (local only, device-specific)
 - `workspace-mobile.json` - Mobile layout (device-specific)
-- `.trash/` - Deleted files (treated as deleted, removed from QStorage)
+- `.trash/` - Obsidian's vault trash. Never synced. Files deleted on another device are moved here, so you can recover them
 
 #### Custom Exclusion Examples
 
@@ -159,13 +159,12 @@ drafts/*.md              # Exclude drafts folder
 - `*` - Matches any characters (except `/`)
 - `**` - Matches any characters (including `/`)
 - `?` - Matches single character
-- `[abc]` - Matches characters in set
 
 **Important notes:**
 - Excluded files are **never** uploaded to QStorage
 - Excluded files already in QStorage are **not** deleted
 - Excluded files are **not** downloaded during sync
-- Files in `.trash/` are **excluded** but trigger remote deletion
+- Files in `.trash/` are **excluded**: moving a note to `.trash/` counts as deleting it
 - Sync state file (internal) is excluded programmatically
 
 ### Advanced Settings
@@ -174,9 +173,9 @@ drafts/*.md              # Exclude drafts folder
 
 **Button: Force Full Sync**
 - Re-analyzes all files from scratch
-- Clears local sync metadata
-- Re-downloads metadata from QStorage (if exists)
+- Clears this device's sync history
 - Shows sync preview as normal
+- Never deletes or overwrites anything on its own: without history, missing files are copied over, identical files are recorded as in sync, and different versions become conflicts
 
 **When to use:**
 - Persistent sync issues
@@ -185,11 +184,10 @@ drafts/*.md              # Exclude drafts folder
 - Troubleshooting sync behavior
 
 **What happens:**
-1. Clears `.obsidian/plugins/qstorage-sync/sync-state.json`
-2. Downloads `.sync-metadata.json` from QStorage (if available)
-3. Compares all vault files vs QStorage
-4. Shows preview modal
-5. You decide whether to proceed
+1. Clears `sync-state.json` in the plugin folder
+2. Compares all vault files vs QStorage by modification time
+3. Shows preview modal
+4. You decide whether to proceed
 
 **Warning:** Shows preview before applying changes - safe to use.
 
@@ -198,22 +196,20 @@ drafts/*.md              # Exclude drafts folder
 **Button: Migrate Files from Old Prefix**
 - Only visible after changing bucket prefix
 - Copies files from old prefix to new prefix in QStorage
-- Optional: Delete old files after migration
+- Old files are kept; delete them in QConsole once you are happy
 
 **Migration process:**
 1. Lists all objects under old prefix
-2. Copies each object to new prefix using S3 `CopyObject`
-3. Updates local sync metadata with new paths
-4. Optionally deletes old objects (checkbox option)
+2. Copies each object to new prefix (server-side `CopyObject`; names with accents or other non-ASCII characters are downloaded and re-uploaded, because QStorage cannot copy those server-side)
+3. Keeps each file's modification time, so the next sync sees the copies as already in sync
 
 **Progress indicator:**
-- Shows: "Migrating X/Y files..."
-- Cancellable during operation
+- Shows: "Migrating... (X / Y)"
 
 **Error handling:**
-- Failed migrations logged
-- Successful migrations preserved
-- Partial success possible
+- Failed files are listed in the developer console
+- Successful copies are kept
+- The button stays available as "Retry migration" until every file is copied
 
 **When to use:**
 - Reorganizing vault storage
@@ -239,23 +235,36 @@ For each file, the plugin:
 
 | Condition | Action |
 |-----------|--------|
-| Local newer than remote | Upload to QStorage |
-| Remote newer than local | Download to local |
+| Local changed since last sync | Upload to QStorage |
+| Remote changed since last sync | Download to local |
+| No sync history yet, same content on both sides | Recorded as in sync |
+| No sync history yet, different content | Mark as conflict (nothing is overwritten) |
 | Both changed since last sync | Mark as conflict |
 | Timestamps match | Skip (already synced) |
 | File only exists locally | Upload (new file) |
 | File only exists remotely | Download (new file) |
-| File deleted locally | Delete from QStorage |
-| File deleted remotely | Delete locally |
+| File deleted locally, unchanged remotely | Delete from QStorage (a copy is kept in the bucket under `.trash/`) |
+| File deleted locally, changed remotely | Download it back (the edit wins) |
+| File deleted remotely, unchanged locally | Move the local copy to `.trash/` |
+| File deleted remotely, changed locally | Upload it again (the edit wins) |
+
+**Mass-deletion guard:** when a sync would delete many files (at least 5 and a quarter of the synced files, more than 50, or everything on one side), the preview asks you to tick a confirmation box first, and auto-sync pauses instead.
+
+**Changed during sync:** each file is re-checked right before it is written or deleted. If it changed since the analysis, it is skipped and picked up by the next sync.
+
+**Could not be checked:** if a file's details cannot be read (local or remote), the file is left alone, listed in the preview, and the status bar shows an error instead of "Synced".
+
+**Recovering deleted files:** files deleted on another device are in this vault's `.trash/` folder. Files deleted from QStorage are copied to `<prefix>.trash/` in the bucket first; restore them from QConsole. Neither trash is synced or emptied automatically. The bucket trash keeps only the latest deleted version of each path, and grows until you empty it in QConsole.
+
+**First sync on a device:** files on both sides with the same size but different timestamps are compared byte by byte (up to 10 MB each). Larger ones, and any with different content, appear as conflicts so you choose which version to keep.
 
 3. **Stores metadata:**
    - Uploads file `mtime` to S3 object metadata (`x-amz-meta-mtime`)
-   - Tracks sync state locally in `sync-state.json`
-   - Backs up metadata to QStorage as `.sync-metadata.json`
+   - Tracks sync state locally in `sync-state.json` (this device only)
 
 #### Metadata Tracking
 
-**Local metadata** (`.obsidian/plugins/qstorage-sync/sync-state.json`):
+**Local metadata** (`sync-state.json` in the plugin folder, `.obsidian/plugins/obsidian-qstorage-sync/`):
 ```json
 {
   "files": {
@@ -268,14 +277,12 @@ For each file, the plugin:
     }
   },
   "lastSyncedAt": 1707753600000,
-  "version": "1.0.0"
+  "target": "my-bucket/vault-personal/",
+  "version": 2
 }
 ```
 
-**Remote metadata** (`.sync-metadata.json` in QStorage):
-- Backup of local metadata
-- Used for recovery and new device setup
-- Uploaded after each successful sync
+The sync state describes what **this device** last synced with **this bucket and prefix**. It is never uploaded: another device's history would make files missing on this device look deleted. Version 1.0 uploaded a `.sync-metadata.json` file; current versions ignore it, and you can delete it from QStorage.
 
 ### Manual Sync Flow
 
@@ -414,16 +421,15 @@ If conflicts exist, clicking "Proceed" opens:
 
 **Metadata update:**
 - Local `sync-state.json` updated
-- Remote `.sync-metadata.json` uploaded to QStorage
-- Status bar shows "Synced ✓" with timestamp
+- Status bar shows "Synced" with timestamp, or the number of failed files
 
 ### Auto-Sync Flow
 
 **How it works:**
 
-1. **File change detected**
-   - You save a file in Obsidian
-   - Plugin receives vault event (`create`, `modify`, `delete`, `rename`)
+1. **Something to sync**
+   - Obsidian starts, or you save a file (vault events `create`, `modify`, `delete`, `rename`), or the check interval elapses
+   - Changes made while a sync runs trigger one more sync afterwards
 
 2. **Debouncing (3 seconds)**
    - Plugin waits for more changes
@@ -435,11 +441,10 @@ If conflicts exist, clicking "Proceed" opens:
    - No preview modal (syncs directly)
    - Status bar shows "Syncing..."
 
-4. **Conflict handling**
-   - If conflicts detected: Auto-sync pauses
-   - Notification: `⚠ Auto-sync paused - conflicts need resolution`
-   - Click notification to resolve conflicts
-   - After resolving, click "Sync Now" to continue
+4. **Conflicts and mass deletions**
+   - Auto-sync pauses and shows a notification instead of syncing
+   - Click "Sync Now" to review and resolve
+   - A successful manual sync resumes auto-sync
 
 5. **Completion**
    - Status bar shows "Synced ✓"
@@ -515,7 +520,6 @@ If conflicts exist, clicking "Proceed" opens:
 
 **Metadata corruption:**
 - Use "Force Full Sync" to rebuild metadata
-- Re-downloads `.sync-metadata.json` from QStorage
 - Compares all files from scratch
 
 **Network instability:**
@@ -566,22 +570,22 @@ If conflicts exist, clicking "Proceed" opens:
 
 **Important:**
 - Use exact same bucket name and prefix
-- Plugin downloads `.sync-metadata.json` first
-- All files downloaded in sync state
+- A new device starts without sync history: it downloads what it is missing, never deletes files from QStorage on its first sync, and shows a conflict for any note that already exists locally with different content
+- Do not copy another device's `.obsidian/plugins/obsidian-qstorage-sync/sync-state.json`: if you do, the mass-deletion guard stops the sync and asks you first
 
 ### Workflow 3: Daily Multi-Device Use
 
 **Goal:** Seamless sync across laptop, desktop, and mobile
 
 **Setup (once per device):**
-1. Enable "Auto Sync on File Change" in settings
+1. Enable "Auto-Sync" in settings
 2. Verify status bar shows "Synced ✓"
 
 **Daily workflow:**
 1. Work normally in Obsidian on any device
 2. Plugin syncs automatically in background (3s debounce)
 3. Switch to another device
-4. Plugin auto-syncs latest changes (or click "Sync Now" for immediate sync)
+4. Plugin syncs on startup and checks for changes regularly (or click "Sync Now" for immediate sync)
 5. All devices stay synchronized automatically
 
 **Conflict handling:**
@@ -602,7 +606,7 @@ If conflicts exist, clicking "Proceed" opens:
 **Steps:**
 1. **Before going offline:** Click "Sync Now" to sync latest changes
 2. **While offline:** Work normally, auto-sync will fail silently
-3. **Back online:** Plugin auto-syncs when connection restored
+3. **Back online:** The next periodic check or file change syncs everything
 4. Resolve any conflicts from offline changes
 5. Done! Offline work synced
 
@@ -807,10 +811,8 @@ If conflicts exist, clicking "Proceed" opens:
 
 **Solutions:**
 1. **Force Full Sync:** Clears and rebuilds metadata
-2. **Check `.sync-metadata.json` in QStorage:** Download manually, verify format
-3. **Delete local metadata:** `.obsidian/plugins/qstorage-sync/sync-state.json`
-4. **Restart Obsidian:** Triggers metadata rebuild
-5. **Last resort:** Delete `.sync-metadata.json` from QStorage, Force Full Sync on one device, let other devices download
+2. **Delete local metadata:** `.obsidian/plugins/obsidian-qstorage-sync/sync-state.json`, then restart Obsidian
+3. **Last resort:** Force Full Sync on every device, one device at a time
 
 ## Security & Privacy
 
@@ -994,5 +996,5 @@ If conflicts exist, clicking "Proceed" opens:
 
 ---
 
-_Last updated: 2026-02-12_
+_Last updated: 2026-11-28_
 _Plugin version: 1.0.0_

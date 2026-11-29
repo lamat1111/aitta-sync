@@ -9,13 +9,30 @@ A sturdy storehouse for your Obsidian vault: sync across your devices on Quilibr
 
 Sync an Obsidian vault across devices using Quilibrium's S3-compatible QStorage. Review changes before applying them, or enable auto-sync after the first manual sync.
 
-## Install and connect
+> [!WARNING]
+> **Aitta Sync is in beta.** Sync can overwrite or delete files on your devices and in QStorage, and bugs can cause permanent data loss. Start with a disposable test vault and a dedicated, empty bucket or bucket prefix. If you test with copies of real notes, keep a separate backup outside the synced vault and bucket prefix.
+
+## Install the beta
+
+Get `main.js`, `manifest.json`, and `styles.css` from the beta build shared with you, or [build them from source](#build-from-source) on a computer. Install the three files on each device you want to test. They go directly in your test vault's `.obsidian/plugins/aitta-sync/` folder. Create any missing folders.
+
+| Platform | Where to copy the files |
+| --- | --- |
+| Windows | Open the test vault folder in File Explorer and copy the files into `.obsidian/plugins/aitta-sync/`. |
+| macOS | Open the test vault folder in Finder and press **Command+Shift+.** to show hidden folders, then copy the files into `.obsidian/plugins/aitta-sync/`. |
+| Linux | Open the test vault folder in your file manager, turn on **Show Hidden Files**, then copy the files into `.obsidian/plugins/aitta-sync/`. |
+| Android | Create a local test vault in Obsidian and note its storage location. Transfer the three files to your device, enable **Show hidden files** in your file manager, then copy them into the vault's `.obsidian/plugins/aitta-sync/`. |
+| iPhone and iPad | Create a local test vault in Obsidian. It appears under **On My iPhone** or **On My iPad > Obsidian**. Save the three files to your device and use a file manager that can access hidden folders, such as Taio, to copy them into the vault's `.obsidian/plugins/aitta-sync/`. Apple's Files app hides `.obsidian`. See [Obsidian's configuration folder guide](https://obsidian.md/help/Files%2Band%2Bfolders/Configuration%2Bfolder). |
+
+Reopen Obsidian on each device. In **Settings > Community plugins**, turn off Restricted mode if prompted, then enable **Aitta Sync** under **Installed plugins**.
+
+## Run your first test sync
 
 1. Create a bucket and get access keys in [QConsole](https://qconsole.quilibrium.com).
-2. Place `main.js`, `manifest.json`, and `styles.css` in your vault's `.obsidian/plugins/aitta-sync/` directory. See the [installation guide](docs/installation.md) or build those files from source below.
-3. Enable **Aitta Sync** under **Settings > Community plugins**.
-4. Enter the access keys, bucket name, and optional bucket prefix in the plugin settings. Use the same bucket and prefix on every device that syncs this vault.
-5. Run **Test Connection**, then choose **Sync Now** in the **Sync status** row.
+2. In **Settings > Aitta Sync**, enter your access keys, bucket name, and test prefix (for example, `beta-test/`). Use the same bucket and prefix on each test device.
+3. Run **Test Connection** on both devices. Leave **Enable Auto-Sync** off for the first test.
+4. Create a sample note on one device. Choose **Sync Now** in the **Sync status** row, check that the preview shows the expected upload, and choose **Apply sync**. On the second device, repeat the sync and check that the note opens there.
+5. Use the [beta test checklist](docs/beta-testing.md) for edits, deletions, conflicts, and instructions for reporting results.
 
 ## Sync and recover files
 
@@ -26,7 +43,7 @@ Sync an Obsidian vault across devices using Quilibrium's S3-compatible QStorage.
 - To recover a copy kept in QStorage, open the command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and choose the deletion date. If the original path is occupied, the plugin asks before restoring under a different name.
 - If a manual sync runs into problems, use **Retry** to recheck the preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.
 
-Workspace layouts and vault trash are excluded by default. Add your own glob patterns in **Exclude Patterns**. The [user guide](docs/user-guide.md) covers exclusions, prefix migration, and troubleshooting. See the [beta testing guide](docs/beta-testing.md) for desktop and mobile test scenarios.
+Workspace layouts and vault trash are excluded by default. Add your own glob patterns in **Exclude Patterns**. The [user guide](docs/user-guide.md) covers exclusions, prefix migration, and troubleshooting.
 
 ## Current limitations
 

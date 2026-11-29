@@ -20,7 +20,7 @@ import { FileTransferManager, type UploadReceipt } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer, SyncAnalysisStopped, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, type ContentCompareCache } from './sync-analyzer';
-import type { AnalysisProgress } from './sync-analyzer';
+import type { AnalysisProgress, RemoteObservations } from './sync-analyzer';
 import type { SyncAction, SyncPlan, SyncResult, ConflictResolution } from './sync-types';
 import { hasNewerConflictVersion } from './sync-types';
 import { withRetry, classifyS3Error, retryDefaults, S3ErrorType } from './error-handler';
@@ -103,6 +103,7 @@ export class SyncEngine {
 
   private inventories = new WeakMap<SyncPlan, ReadonlyMap<string, string>>();
   private compareCache: ContentCompareCache = new Map();
+  private remoteObservations: RemoteObservations = new Map();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = false;
   private stopping = false;
@@ -118,6 +119,7 @@ export class SyncEngine {
    */
   async initialize(): Promise<void> {
     const settings = this.plugin.settings;
+    this.remoteObservations = new Map();
     this.bucketName = settings.bucketName.trim();
     this.prefix = normalizeBucketPrefix(settings.bucketPrefix);
 
@@ -175,9 +177,9 @@ export class SyncEngine {
 
   analyze(onProgress?: (progress: AnalysisProgress) => void, scope?: ReadonlySet<string>): Promise<SyncPlan> {
     return this.runExclusive(async () => {
-      const plan = await this.analyzeUnlocked(undefined, onProgress, scope);
+      const plan = await this.analyzeUnlocked({ onProgress, scope });
       // Removal approval needs the full deletion count and confirmation UI.
-      if (scope && (plan.deletions.length || plan.localDeletions.length)) return this.analyzeUnlocked(undefined, onProgress);
+      if (scope && (plan.deletions.length || plan.localDeletions.length)) return this.analyzeUnlocked({ onProgress });
       return plan;
     });
   }
@@ -297,7 +299,7 @@ export class SyncEngine {
       if (shouldStop?.()) return { kind: 'paused' };
       let plan: SyncPlan;
       try {
-        plan = await this.analyzeUnlocked(shouldStop);
+        plan = await this.analyzeUnlocked({ shouldStop, useRemoteObservations: true });
       } catch (error) {
         if (error instanceof SyncAnalysisStopped) return { kind: 'paused' };
         throw error;
@@ -341,7 +343,11 @@ export class SyncEngine {
         ? new Set([...previewed.uploads, ...previewed.downloads, ...previewed.conflicts].map(action => action.path)
           .concat(previewed.unreadable, previewed.staleMetadata))
         : undefined;
-      const fresh = await this.analyzeUnlocked(undefined, progress => onProgress?.({ stage: 'recheck', progress }), scope, before);
+      const fresh = await this.analyzeUnlocked({
+        onProgress: progress => onProgress?.({ stage: 'recheck', progress }),
+        scope,
+        previousInventory: before,
+      });
       const after = this.inventories.get(fresh);
       const sameVersion = (old: SyncAction, now: SyncAction) => old.type === now.type
         && old.localMtime === now.localMtime && old.remoteMtime === now.remoteMtime
@@ -493,12 +499,15 @@ export class SyncEngine {
     return this.metadataManager;
   }
 
-  private async analyzeUnlocked(
-    shouldStop?: () => boolean,
-    onProgress?: (progress: AnalysisProgress) => void,
-    scope?: ReadonlySet<string>,
-    previousInventory?: ReadonlyMap<string, string>,
-  ): Promise<SyncPlan> {
+  private async analyzeUnlocked({
+    shouldStop, onProgress, scope, previousInventory, useRemoteObservations = false,
+  }: {
+    shouldStop?: () => boolean;
+    onProgress?: (progress: AnalysisProgress) => void;
+    scope?: ReadonlySet<string>;
+    previousInventory?: ReadonlyMap<string, string>;
+    useRemoteObservations?: boolean;
+  }): Promise<SyncPlan> {
     if (!this.exclusionEngine) throw new Error('SyncEngine not initialized');
     onProgress?.({ stage: 'recovery' });
     await this.downloadWriter.recover();
@@ -509,8 +518,11 @@ export class SyncEngine {
       this.exclusionEngine,
       this.compareCache,
       () => this.stopping || Boolean(shouldStop?.()),
+      useRemoteObservations ? this.remoteObservations : undefined,
     );
     const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress, scope, previousInventory);
+    // A fresh manual check can supersede an observation even if LIST did not change.
+    this.remoteObservations = analyzer.remoteObservations;
     this.inventories.set(plan, analyzer.inventory);
     onProgress?.({ stage: 'finish' });
 

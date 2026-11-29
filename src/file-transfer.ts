@@ -55,6 +55,7 @@ interface DownloadResult {
 
 interface HeadResult {
   remoteMtime: number;
+  lastModified?: Date;
   size: number;
   etag: string;
   uploadId?: string;
@@ -378,6 +379,7 @@ export class FileTransferManager {
     if (!response) return null;
     return {
       remoteMtime: resolveRemoteMtime(response.Metadata, response.LastModified),
+      lastModified: response.LastModified,
       size: response.ContentLength || 0,
       etag: response.ETag || '',
       uploadId: response.Metadata?.['upload-id'],

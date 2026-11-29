@@ -57,12 +57,25 @@ interface HeadResult {
   remoteMtime: number;
   size: number;
   etag: string;
+  uploadId?: string;
+}
+
+export interface UploadReceipt {
+  uploadId: string;
+  etag?: string;
+}
+
+function randomObjectId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
 }
 
 interface RemoteFileInfo {
   key: string;
   size: number;
   lastModified: Date;
+  etag?: string;
 }
 
 /**
@@ -105,19 +118,21 @@ export class FileTransferManager {
     content: ArrayBuffer,
     remoteMtime: number,
     fileMtime = remoteMtime
-  ): Promise<void> {
+  ): Promise<UploadReceipt> {
     const client = this.getClient();
+    const uploadId = randomObjectId();
     const command = new PutObjectCommand({
       Bucket: this.bucketName,
       Key: this.getS3Key(vaultPath),
       Body: new Uint8Array(content),
       Metadata: {
         mtime: String(remoteMtime),
+        'upload-id': uploadId,
         ...(fileMtime !== remoteMtime && { 'file-mtime': String(fileMtime) }),
       },
     });
 
-    await client.send(command);
+    return { uploadId, etag: (await client.send(command)).ETag };
   }
 
   /**
@@ -129,9 +144,10 @@ export class FileTransferManager {
     content: ArrayBuffer,
     remoteMtime: number,
     fileMtime = remoteMtime
-  ): Promise<void> {
+  ): Promise<UploadReceipt> {
     const client = this.getClient();
     const key = this.getS3Key(vaultPath);
+    const objectUploadId = randomObjectId();
     let uploadId: string | undefined;
 
     try {
@@ -141,6 +157,7 @@ export class FileTransferManager {
         Key: key,
         Metadata: {
           mtime: String(remoteMtime),
+          'upload-id': objectUploadId,
           ...(fileMtime !== remoteMtime && { 'file-mtime': String(fileMtime) }),
         },
       });
@@ -193,7 +210,7 @@ export class FileTransferManager {
         },
       });
 
-      await client.send(completeCommand);
+      return { uploadId: objectUploadId, etag: (await client.send(completeCommand)).ETag };
     } catch (error) {
       // Clean up failed multipart upload
       if (uploadId) {
@@ -222,12 +239,11 @@ export class FileTransferManager {
     content: ArrayBuffer,
     remoteMtime: number,
     fileMtime = remoteMtime
-  ): Promise<void> {
+  ): Promise<UploadReceipt> {
     if (content.byteLength < MULTIPART_THRESHOLD_BYTES) {
-      await this.uploadFile(vaultPath, content, remoteMtime, fileMtime);
-    } else {
-      await this.uploadFileMultipart(vaultPath, content, remoteMtime, fileMtime);
+      return this.uploadFile(vaultPath, content, remoteMtime, fileMtime);
     }
+    return this.uploadFileMultipart(vaultPath, content, remoteMtime, fileMtime);
   }
 
   /**
@@ -318,11 +334,14 @@ export class FileTransferManager {
   async trashRemote(vaultPath: string, recheck: () => Promise<boolean>): Promise<void> {
     // QStorage ignores conditional DELETE. Give each deletion its own key so
     // a second device never refreshes a trash object that a prune is deleting.
-    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
-      byte.toString(16).padStart(2, '0')
-    ).join('');
+    const nonce = randomObjectId();
     const deletionId = `${Date.now()}-${nonce}`;
-    await this.copyObject(this.getS3Key(vaultPath), this.getS3Key(`.trash/${deletionId}/${vaultPath}`));
+    const trashPath = `.trash/${deletionId}/${vaultPath}`;
+    const copied = await this.copyObject(this.getS3Key(vaultPath), this.getS3Key(trashPath));
+    const retained = await this.headFile(trashPath);
+    if (retained?.size !== copied.size || retained.remoteMtime !== copied.remoteMtime) {
+      throw new Error('QStorage could not confirm the trash copy. The original was kept.');
+    }
     if (await recheck()) await this.deleteRemote(vaultPath);
   }
 
@@ -361,6 +380,7 @@ export class FileTransferManager {
       remoteMtime: resolveRemoteMtime(response.Metadata, response.LastModified),
       size: response.ContentLength || 0,
       etag: response.ETag || '',
+      uploadId: response.Metadata?.['upload-id'],
     };
   }
 
@@ -438,6 +458,7 @@ export class FileTransferManager {
             key: relativeKey,
             size: object.Size || 0,
             lastModified: object.LastModified || new Date(0),
+            etag: object.ETag,
           });
         }
       }
@@ -455,16 +476,17 @@ export class FileTransferManager {
    * @param sourceKey - Full S3 key (with prefix) for source object
    * @param destKey - Full S3 key (with prefix) for destination object
    */
-  async copyObject(sourceKey: string, destKey: string): Promise<void> {
+  async copyObject(sourceKey: string, destKey: string): Promise<{ size: number; remoteMtime: number }> {
     const client = this.getClient();
 
     // The copy gets a new LastModified. Objects without x-amz-meta-mtime
     // (uploaded by other tools) would then look newly changed, so stamp the
     // source's effective mtime onto the copy.
     const head = await client.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: sourceKey }));
+    const remoteMtime = resolveRemoteMtime(head.Metadata, head.LastModified);
     const metadata = {
       ...(head.Metadata ?? {}),
-      mtime: String(resolveRemoteMtime(head.Metadata, head.LastModified)),
+      mtime: String(remoteMtime),
     };
 
     if (canCopyServerSide(sourceKey)) {
@@ -476,7 +498,7 @@ export class FileTransferManager {
         ContentType: head.ContentType,
         Key: destKey,
       }));
-      return;
+      return { size: head.ContentLength ?? 0, remoteMtime };
     }
 
     const source = await this.getObject(sourceKey, undefined, head);
@@ -491,6 +513,7 @@ export class FileTransferManager {
       ContentType: source.ContentType,
       Metadata: metadata,
     }));
+    return { size: body.byteLength, remoteMtime };
   }
 
   /**

@@ -30,6 +30,8 @@ export class FakeS3 {
   copyDown = false;
   /** Make every PutObject / UploadPart fail. */
   putDown = false;
+  /** Acknowledge a PutObject without storing it. */
+  dropPut?: (key: string) => boolean;
   /** Every command name sent, in order. */
   log: string[] = [];
   /** Override a listing to simulate pagination or an incorrect provider response. */
@@ -67,9 +69,10 @@ export class FakeS3 {
     switch (name) {
       case 'PutObjectCommand': {
         if (this.putDown) throw Object.assign(new Error('InternalError'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } });
+        if (this.dropPut?.(i.Key)) return {};
         const body = typeof i.Body === 'string' ? new TextEncoder().encode(i.Body) : new Uint8Array(i.Body);
         this.objects.set(i.Key, { body, meta: { ...(i.Metadata || {}) }, lastModified: new Date(clock.now) });
-        return {};
+        return { ETag: Buffer.from(body).toString('base64') };
       }
       case 'GetObjectCommand': {
         const o = this.objects.get(i.Key);
@@ -92,7 +95,7 @@ export class FakeS3 {
           throw Object.assign(new Error('Network error: Request Failed. IOException Stream closed'), { name: 'NetworkError' });
         }
         if (!o) throw notFound('NotFound');
-        return { Metadata: o.meta, LastModified: o.lastModified, ContentLength: o.body.byteLength, ETag: '"x"' };
+        return { Metadata: o.meta, LastModified: o.lastModified, ContentLength: o.body.byteLength, ETag: Buffer.from(o.body).toString('base64') };
       }
       case 'DeleteObjectCommand':
         await this.onDelete?.(i.Key);
@@ -116,7 +119,7 @@ export class FakeS3 {
         for (const p of parts) { body.set(p, offset); offset += p.byteLength; }
         this.objects.set(u.key, { body, meta: u.meta, lastModified: new Date(clock.now) });
         this.uploads.delete(i.UploadId);
-        return {};
+        return { ETag: Buffer.from(body).toString('base64') };
       }
       case 'AbortMultipartUploadCommand':
         this.uploads.delete(i.UploadId);

@@ -64,6 +64,30 @@ test('manual apply skips a device removal if Obsidian now deletes permanently', 
   assert.equal(vault.text('note.md'), 'tracked note');
 });
 
+test('a local edit during the final remote check prevents removal even within one second', async t => {
+  const vault = new FakeVault();
+  const s3 = new FakeS3();
+  const engine = await makeDevice(s3, vault);
+  vault.edit('note.md', 'original');
+  const mtime = vault.files.get('note.md')!.mtime;
+  await sync(engine);
+  s3.objects.delete('vault/note.md');
+  const preview = await engine.analyze();
+  assert.equal(preview.localDeletions.length, 1);
+  const send = s3.send.bind(s3);
+  t.mock.method(s3, 'send', async command => {
+    if (command.constructor.name.startsWith('HeadObjectCommand') && command.input.Key === 'vault/note.md') {
+      vault.edit('note.md', 'edited');
+      vault.files.get('note.md')!.mtime = mtime + 500;
+    }
+    return send(command);
+  });
+
+  const { result } = await engine.executePreviewed(preview, null);
+  assert.equal(result.trashedLocally, 0);
+  assert.equal(vault.text('note.md'), 'edited');
+});
+
 test('manual apply skips a QStorage removal if retention was disabled since preview', async () => {
   const vault = new FakeVault();
   const s3 = new FakeS3();
@@ -82,6 +106,22 @@ test('manual apply skips a QStorage removal if retention was disabled since prev
   assert.equal(result.retainedRemotely, 0);
   assert.match(result.skipped[0]?.reason ?? '', /retention changed/);
   assert.equal(s3.text('vault/note.md'), 'tracked note');
+});
+
+test('remote deletion keeps the original if QStorage acknowledges but loses its trash copy', async () => {
+  const vault = new FakeVault();
+  const s3 = new FakeS3();
+  const engine = await makeDevice(s3, vault);
+  const path = 'caf\u00e9.md';
+  vault.edit(path, 'keep this version');
+  await sync(engine);
+  vault.remove(path);
+  s3.dropPut = key => key.startsWith(TRASH);
+
+  const { result } = await sync(engine);
+  assert.equal(result.deleted, 0);
+  assert.equal(result.errors.length, 1);
+  assert.equal(s3.text(`vault/${path}`), 'keep this version');
 });
 
 for (const retention of ['none', 'forever', undefined] as const) {
@@ -222,7 +262,7 @@ test('a no-change manual sync prunes expired trash', async t => {
   };
   const modal = new SyncPreviewModal({ vault: new FakeVault() } as any, device, plugin as any);
   const element = {
-    empty() {}, addClass() {}, remove() {}, createEl() { return this; },
+    empty() {}, addClass() {}, remove() {}, removeAttribute() {}, setText() {}, createEl() { return this; },
     createDiv() { return this; }, addEventListener() {},
   };
   Object.assign(modal, { contentEl: element });

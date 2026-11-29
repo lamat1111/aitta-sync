@@ -9,6 +9,7 @@
 import { App, Modal, Notice, Platform } from 'obsidian';
 import type AittaPlugin from './main';
 import type { PreviewDeletionPolicy, SyncEngine } from './sync-engine';
+import type { AnalysisProgress } from './sync-analyzer';
 import type { SyncPlan, ConflictResolution } from './sync-types';
 import { ConflictResolutionModal } from './conflict-modal';
 import { logger } from './logger';
@@ -52,6 +53,16 @@ function remoteRecovery(plan: SyncPlan, retention: RemoteTrashRetention): string
 const countChanges = (plan: SyncPlan) =>
   plan.uploads.length + plan.downloads.length + plan.deletions.length + plan.localDeletions.length;
 
+const analysisMessages: Record<AnalysisProgress['stage'], string> = {
+  recovery: 'Preparing to check for changes…',
+  local: 'Scanning files on this device…',
+  remote: 'Listing files in QStorage…',
+  timestamps: 'Checking file timestamps in QStorage…',
+  contents: 'Comparing file contents…',
+  plan: 'Preparing the list of changes…',
+  finish: 'Finishing the check…',
+};
+
 export class SyncPreviewModal extends Modal {
   private plan: SyncPlan | null = null;
   private isExecuting = false;
@@ -70,10 +81,29 @@ export class SyncPreviewModal extends Modal {
     contentEl.empty();
     contentEl.addClass('aitta-preview');
     contentEl.createEl('h2', { text: 'Sync preview' });
-    const loadingEl = contentEl.createDiv({ cls: 'aitta-loading', text: 'Checking for changes…' });
+    const loadingEl = contentEl.createDiv({ cls: 'aitta-loading' });
+    const stageEl = loadingEl.createDiv({ text: 'Waiting to check for changes…', attr: { role: 'status' } });
+    const progressEl = loadingEl.createEl('progress', {
+      cls: 'aitta-sync-progress',
+      attr: { 'aria-label': 'Current check progress' },
+    });
+    const countEl = loadingEl.createDiv({ cls: 'aitta-loading-count' });
 
     try {
-      const plan = await this.syncEngine.analyze();
+      const plan = await this.syncEngine.analyze(progress => {
+        if (!this.isOpen) return;
+        const message = analysisMessages[progress.stage];
+        if (stageEl.textContent !== message) stageEl.setText(message);
+        if (progress.stage === 'timestamps') {
+          progressEl.max = progress.total;
+          progressEl.value = progress.done;
+          countEl.setText(`${progress.done} of ${progress.total} checks complete`);
+        } else {
+          progressEl.removeAttribute('value');
+          progressEl.removeAttribute('max');
+          countEl.empty();
+        }
+      });
       const empty = countChanges(plan) === 0 && plan.conflicts.length === 0;
       if (empty) await this.syncEngine.pruneRemoteTrash();
       if (!this.isOpen) return;
@@ -123,13 +153,10 @@ export class SyncPreviewModal extends Modal {
       return;
     }
 
-    if (plan.deletions.length || plan.localDeletions.length) {
+    if (plan.deletions.length) {
       const removals = containerEl.createDiv({ cls: 'aitta-removals' });
-      removals.createEl('h3', { text: 'Planned removals' });
-      removals.createEl('strong', { text: `${plural(plan.deletions.length, 'file')} from QStorage` });
-      if (plan.deletions.length) removals.createEl('p', { text: remoteRecovery(plan, this.deletionPolicy.remoteTrashRetention) });
-      removals.createEl('strong', { text: `${plural(plan.localDeletions.length, 'file')} from this device` });
-      if (plan.localDeletions.length) removals.createEl('p', { text: localRecovery(this.deletionPolicy.localTrashOption) });
+      removals.createEl('h3', { text: `${plural(plan.deletions.length, 'file')} to remove from QStorage` });
+      removals.createEl('p', { text: remoteRecovery(plan, this.deletionPolicy.remoteTrashRetention) });
     }
 
     // MSYN-05
@@ -142,32 +169,53 @@ export class SyncPreviewModal extends Modal {
 
     const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
     buttons.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
-    const proceedButton = buttons.createEl('button', { text: plan.conflicts.length > 0 ? 'Resolve conflicts' : 'Apply sync' });
+    const proceedButton = buttons.createEl('button');
     proceedButton.addClass('mod-cta');
-    proceedButton.addEventListener('click', () => this.executeSyncPlan());
+    let localRemoval: HTMLInputElement | undefined;
+    let remoteRemoval: HTMLInputElement | undefined;
+    const hasOtherChanges = totalChanges > plan.localDeletions.length || plan.conflicts.length > 0;
+    const updateProceed = () => {
+      const keepLocalCopies = plan.localDeletions.length > 0 && !localRemoval?.checked;
+      const label = plan.conflicts.length ? 'Resolve conflicts'
+        : keepLocalCopies ? (hasOtherChanges ? 'Sync other changes' : 'Keep local copies')
+        : 'Apply sync';
+      proceedButton.setText(label);
+      proceedButton.disabled = Boolean(remoteRemoval && !remoteRemoval.checked);
+    };
+    proceedButton.addEventListener('click', () => {
+      const keepLocalCopies = !localRemoval?.checked;
+      if (keepLocalCopies && !hasOtherChanges) this.close();
+      else void this.executeSyncPlan(keepLocalCopies);
+    });
 
-    if (plan.massDeletion) {
-      const deleteCount = plan.deletions.length + plan.localDeletions.length;
+    if (plan.massDeletion && plan.deletions.length > 0) {
       const warning = containerEl.createDiv({ cls: 'aitta-mass-deletion' });
-      warning.createEl('p', {
-        text: `This sync would delete ${plural(deleteCount, 'file')} (QStorage has ${plan.remoteFileCount}, this vault has ${plan.localFileCount}). ` +
-          'If you did not mean to delete them, cancel and check that the vault and bucket settings are right.',
-      });
       const label = warning.createEl('label');
-      const checkbox = label.createEl('input', { type: 'checkbox' });
-      label.appendText(` Yes, delete these ${deleteCount} files`);
-      proceedButton.disabled = true;
-      checkbox.addEventListener('change', () => {
-        proceedButton.disabled = !checkbox.checked;
-      });
+      remoteRemoval = label.createEl('input', { type: 'checkbox' });
+      label.appendText(` Confirm removal of ${plural(plan.deletions.length, 'file')} from QStorage`);
+      remoteRemoval.addEventListener('change', updateProceed);
     }
+    if (plan.localDeletions.length > 0) {
+      const warning = containerEl.createDiv({ cls: 'aitta-mass-deletion' });
+      warning.createEl('h3', { text: `${plural(plan.localDeletions.length, 'file')} missing from QStorage` });
+      warning.createEl('p', {
+        text: 'These files are still on this device. Aitta can’t tell whether they were deleted or QStorage failed to save them. Aitta will keep the local copies unless you choose to remove them.',
+      });
+      warning.createEl('p', { text: localRecovery(this.deletionPolicy.localTrashOption) });
+      const label = warning.createEl('label');
+      localRemoval = label.createEl('input', { type: 'checkbox' });
+      const copies = plan.localDeletions.length === 1 ? 'the local copy' : `${plan.localDeletions.length} local copies`;
+      label.appendText(` Remove ${copies} from this device`);
+      localRemoval.addEventListener('change', updateProceed);
+    }
+    updateProceed();
 
     const toItems = (list: SyncPlan['uploads']) => list.map(a => ({ path: a.path, reason: a.reason }));
     if (plan.uploads.length > 0) this.renderSection(containerEl, 'Uploads', plan.uploads.length, toItems(plan.uploads), false);
     if (plan.downloads.length > 0) this.renderSection(containerEl, 'Downloads', plan.downloads.length, toItems(plan.downloads), false);
     if (plan.conflicts.length > 0) this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, toItems(plan.conflicts), false, true);
     if (plan.deletions.length > 0) this.renderSection(containerEl, 'Delete from QStorage', plan.deletions.length, toItems(plan.deletions), false, plan.massDeletion);
-    if (plan.localDeletions.length > 0) this.renderSection(containerEl, localDeletionHeading(this.app, this.deletionPolicy.localTrashOption), plan.localDeletions.length, toItems(plan.localDeletions), false, plan.massDeletion);
+    if (plan.localDeletions.length > 0) this.renderSection(containerEl, 'Missing from QStorage', plan.localDeletions.length, toItems(plan.localDeletions), false, true);
     if (plan.unreadable.length > 0) this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, this.unreadableItems(plan.unreadable), false, true);
     if (plan.excludedCount > 0) this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
     if (plan.unchanged.length > 0) this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, toItems(plan.unchanged), true);
@@ -205,20 +253,20 @@ export class SyncPreviewModal extends Modal {
     }
   }
 
-  private async executeSyncPlan() {
+  private async executeSyncPlan(keepLocalCopies: boolean) {
     if (!this.plan || this.isExecuting) return;
 
     // CONF-R03: conflicts open the resolution modal first
     if (this.plan.conflicts.length > 0) {
       new ConflictResolutionModal(this.app, this.plan.conflicts, async (resolutions: ConflictResolution[]) => {
-        await this.executeSyncWithResolutions(resolutions);
+        await this.executeSyncWithResolutions(resolutions, keepLocalCopies);
       }).open();
       return;
     }
-    await this.executeSyncWithResolutions(null);
+    await this.executeSyncWithResolutions(null, keepLocalCopies);
   }
 
-  private async executeSyncWithResolutions(resolutions: ConflictResolution[] | null) {
+  private async executeSyncWithResolutions(resolutions: ConflictResolution[] | null, keepLocalCopies: boolean) {
     if (!this.plan || !this.isOpen || this.isExecuting) return;
     this.isExecuting = true;
     this.plugin.setManualActivity('syncing');
@@ -237,14 +285,15 @@ export class SyncPreviewModal extends Modal {
         this.renderProblems('Sync settings changed. Retry to review a fresh plan.', [], [], []);
         return;
       }
-      const { result, conflictResult } = await this.syncEngine.executePreviewed(
+      const { result, conflictResult, keptLocally } = await this.syncEngine.executePreviewed(
         this.plan,
         resolutions,
         (currentFile: string, done: number, total: number) => {
           counterEl.setText(`${done} / ${total}`);
           fileEl.setText(currentFile);
         },
-        this.deletionPolicy
+        this.deletionPolicy,
+        keepLocalCopies,
       );
 
       const uploaded = result.uploaded + (conflictResult?.uploaded ?? 0);
@@ -252,6 +301,7 @@ export class SyncPreviewModal extends Modal {
       let message = `Synced: ${uploaded} uploaded, ${downloaded} downloaded`;
       if (result.deleted > 0) message += `, ${result.deleted} deleted from QStorage`;
       if (result.trashedLocally > 0) message += `, ${result.trashedLocally} deleted on this device`;
+      if (keptLocally > 0) message += `, ${plural(keptLocally, 'missing file')} kept on this device`;
       if (conflictResult && conflictResult.conflictCopies > 0) {
         const n = conflictResult.conflictCopies;
         message += `, ${n} conflict ${n !== 1 ? 'copies' : 'copy'}`;
@@ -281,7 +331,7 @@ export class SyncPreviewModal extends Modal {
       } else if (skipped.length > 0) {
         this.plugin.reportSyncProblem(`${plural(skipped.length, 'file')} skipped, sync again`);
       } else {
-        this.plugin.markSuccessfulCheck(true);
+        this.plugin.markSuccessfulCheck(true, this.syncEngine, keptLocally > 0);
       }
 
       // Mobile has no developer console: show what went wrong right here.

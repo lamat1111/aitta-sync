@@ -17,6 +17,22 @@ import { normalizeBucketPrefix, testConnection } from '../../src/qstorage-client
 import { isMassDeletion, MAX_COMPARE_BYTES } from '../../src/sync-analyzer';
 import { resolveRemoteMtime } from '../../src/file-transfer';
 
+test('manual preview reports completed timestamp checks as it builds the plan', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('one.md', 'one');
+  vault.edit('two.md', 'two');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+
+  const updates: string[] = [];
+  const plan = await device.analyze(progress => {
+    updates.push(progress.stage === 'timestamps' ? `${progress.done}/${progress.total}` : progress.stage);
+  });
+  assert.deepEqual(updates, ['recovery', 'local', 'remote', '0/2', '1/2', '2/2', 'plan', 'finish']);
+  assert.deepEqual(count(plan), NO_CHANGES);
+});
+
 for (const honorsMtime of [true, false]) {
   test(`a downloaded file is not re-uploaded on the next sync (mtime option ${honorsMtime ? 'honoured' : 'ignored'})`, async () => {
     const s3 = new FakeS3();
@@ -79,6 +95,196 @@ test('deleting many files locally pauses auto-sync instead of deleting them remo
   const outcome = await A.syncAuto();
   assert.equal(outcome.kind, 'mass-deletion');
   assert.equal([...s3.objects.keys()].filter(k => k.endsWith('.md')).length, 20);
+});
+
+test('auto-sync keeps the local copy when one tracked object disappears from QStorage', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('missing.md', 'only remaining copy');
+  vault.edit('other.md', 'still synced');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+  s3.objects.delete('vault/missing.md');
+
+  const plan = await device.analyze();
+  assert.equal(plan.massDeletion, false);
+  assert.equal(plan.localDeletions.length, 1);
+  const outcome = await device.syncAuto();
+  assert.deepEqual(outcome, { kind: 'remote-missing', count: 1, fullyChecked: true });
+  assert.equal(vault.text('missing.md'), 'only remaining copy');
+});
+
+test('a bulk upload records only new objects that QStorage can confirm', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  for (let i = 0; i < 20; i++) vault.edit(`note-${i}.md`, `file ${i}`);
+  const missing = 'vault/note-0.md';
+  const omittedFromListing = 'vault/note-1.md';
+  s3.dropPut = key => key === missing;
+  s3.onList = prefix => ({
+    Contents: [...s3.objects]
+      .filter(([key]) => key.startsWith(prefix) && key !== omittedFromListing)
+      .map(([Key, object]) => ({
+        Key, Size: object.body.byteLength, LastModified: object.lastModified,
+        ETag: Buffer.from(object.body).toString('base64'),
+      })),
+  });
+  const device = await makeDevice(s3, vault);
+
+  const { result } = await sync(device);
+  assert.equal(result.uploaded, 19);
+  assert.deepEqual(result.errors.map(error => error.path), ['note-0.md']);
+  assert.equal(s3.log.filter(command => command === 'HeadObjectCommand').length, 28);
+
+  s3.onList = undefined;
+  const restarted = await makeDevice(s3, vault);
+  const plan = await restarted.analyze();
+  assert.deepEqual(plan.uploads.map(action => action.path), ['note-0.md']);
+  assert.equal(plan.localDeletions.length, 0);
+  assert.equal(plan.unchanged.some(action => action.path === 'note-1.md' && action.untracked), false);
+  assert.equal(vault.text('note-0.md'), 'file 0');
+});
+
+test('sync retries an acknowledged upload that did not persist', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('retry.md', 'retry');
+  vault.edit('other.md', 'do not retry');
+  const device = await makeDevice(s3, vault);
+  let attempts = 0;
+  s3.dropPut = key => key === 'vault/retry.md' && ++attempts === 1;
+
+  const { result } = await sync(device);
+  assert.equal(attempts, 2);
+  assert.equal(s3.log.filter(command => command === 'PutObjectCommand').length, 3);
+  assert.equal(result.uploaded, 2);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(count(await device.analyze()), NO_CHANGES);
+});
+
+test('a stored upload without an ETag in its response is verified using its upload ID', async t => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('note.md', 'local');
+  const device = await makeDevice(s3, vault);
+  const send = s3.send.bind(s3);
+  t.mock.method(s3, 'send', async command => {
+    const response = await send(command);
+    return command.constructor.name.startsWith('PutObjectCommand') ? {} : response;
+  });
+
+  const { result } = await sync(device);
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(result.errors, []);
+  assert.equal(s3.log.filter(command => command === 'PutObjectCommand').length, 1);
+});
+
+test('an upload retry leaves a remote copy that appeared since verification alone', async t => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('note.md', 'local');
+  const device = await makeDevice(s3, vault);
+  s3.dropPut = () => true;
+  const send = s3.send.bind(s3);
+  let checks = 0;
+  t.mock.method(s3, 'send', async command => {
+    if (command.constructor.name.startsWith('HeadObjectCommand') && ++checks === 3) {
+      tick();
+      s3.putForeign('vault/note.md', 'peer edit');
+    }
+    return send(command);
+  });
+
+  const { result } = await sync(device);
+  assert.equal(result.uploaded, 0);
+  assert.equal(result.skipped[0]?.path, 'note.md');
+  assert.equal(s3.log.filter(command => command === 'PutObjectCommand').length, 1);
+  assert.equal(s3.text('vault/note.md'), 'peer edit');
+  assert.equal(vault.text('note.md'), 'local');
+});
+
+test('an acknowledged update that leaves the old remote version cannot revert the local edit', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('note.md', 'old');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+  vault.edit('note.md', 'new');
+  s3.dropPut = key => key === 'vault/note.md';
+
+  const { result } = await sync(device);
+  assert.equal(result.uploaded, 0);
+  assert.equal(result.errors.length, 1);
+  assert.equal(s3.text('vault/note.md'), 'old');
+  const plan = await device.analyze();
+  assert.deepEqual(plan.uploads.map(action => action.path), ['note.md']);
+  assert.equal(plan.downloads.length, 0);
+  assert.equal(vault.text('note.md'), 'new');
+});
+
+test('bulk verification rejects a different same-size object created during a dropped upload', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  const device = await makeDevice(s3, vault);
+  for (let i = 0; i < 16; i++) vault.edit(`note-${i}.md`, 'local');
+  s3.dropPut = key => {
+    if (key !== 'vault/note-0.md') return false;
+    s3.putForeign(key, 'other');
+    return true;
+  };
+
+  const { result } = await sync(device);
+  assert.equal(result.uploaded, 15);
+  assert.deepEqual(result.errors.map(error => error.path), ['note-0.md']);
+  const plan = await device.analyze();
+  assert.equal(plan.conflicts[0]?.path, 'note-0.md');
+  assert.equal(plan.downloads.length, 0);
+  assert.equal(vault.text('note-0.md'), 'local');
+});
+
+test('manual sync can keep missing local files and upload other reviewed changes', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('missing.md', 'keep locally');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+  s3.objects.delete('vault/missing.md');
+  vault.edit('new.md', 'upload');
+  const preview = await device.analyze();
+  assert.equal(preview.localDeletions.length, 1);
+
+  const { result, keptLocally } = await device.executePreviewed(preview, null, undefined, undefined, true);
+  assert.equal(keptLocally, 1);
+  assert.equal(result.trashedLocally, 0);
+  assert.deepEqual(result.skipped, []);
+  assert.equal(vault.text('missing.md'), 'keep locally');
+  assert.equal(s3.text('vault/new.md'), 'upload');
+});
+
+test('confirming a local removal applies only to the version in the preview', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('note.md', 'old version');
+  vault.edit('other.md', 'still synced');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+  const key = 'vault/note.md';
+  const previous = s3.objects.get(key)!;
+  s3.objects.delete(key);
+  const preview = await device.analyze();
+  assert.equal(preview.localDeletions.length, 1);
+
+  s3.objects.set(key, previous);
+  tick();
+  vault.edit('note.md', 'new version');
+  assert.equal((await sync(device)).result.uploaded, 1);
+  s3.objects.delete(key);
+  assert.equal((await device.analyze()).localDeletions.length, 1);
+
+  const { result } = await device.executePreviewed(preview, null);
+  assert.equal(result.trashedLocally, 0);
+  assert.equal(result.skipped[0]?.path, 'note.md');
+  assert.equal(vault.text('note.md'), 'new version');
 });
 
 test('a delete on one device reaches the other device, recoverable in .trash', async () => {

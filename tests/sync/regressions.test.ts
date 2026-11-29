@@ -176,6 +176,20 @@ test('conflict resolution keep_both: both versions end up on both devices', asyn
   assert.deepEqual(count((await sync(A)).plan), NO_CHANGES);
 });
 
+test('keep both leaves the original remote version in place if the new copy cannot be verified', async () => {
+  const { s3, vb, B, plan } = await conflictSetup();
+  s3.dropPut = key => key.startsWith('vault/c-conflict-');
+  const c = plan.conflicts[0];
+  const { conflictResult } = await B.executePreviewed(plan, [
+    { path: 'c.md', choice: 'keep_both', localMtime: c.localMtime!, remoteMtime: c.remoteMtime! },
+  ]);
+  assert.equal(conflictResult?.errors.length, 1);
+  assert.equal(conflictResult?.conflictCopies, 0);
+  assert.equal(s3.text('vault/c.md'), 'A version');
+  const copy = vb.notePaths().find(path => path.startsWith('c-conflict-'))!;
+  assert.equal(vb.text(copy), 'A version');
+});
+
 test('excluded files are never uploaded, downloaded or deleted', async () => {
   const s3 = new FakeS3();
   const va = new FakeVault();

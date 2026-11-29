@@ -8,8 +8,8 @@
  * - when the app returns to the foreground or the network comes back: mobile
  *   systems (iOS especially) suspend timers and requests in the background
  *
- * Auto-sync never executes a plan with conflicts or a suspicious number of
- * deletions; it pauses and asks the user to review via Sync Now.
+ * Auto-sync pauses for conflicts, local removals inferred from missing
+ * remote files, or a suspicious number of deletions.
  */
 
 import type { Plugin, EventRef } from 'obsidian';
@@ -230,10 +230,12 @@ export class AutoSyncManager {
         this.autoPause('conflicts', syncEngine, outcome.fullyChecked, 'Sync paused: conflicts detected. Choose Review sync in the plugin settings.');
         return;
       }
-      if (outcome.kind === 'mass-deletion') {
+      if (outcome.kind === 'mass-deletion' || outcome.kind === 'remote-missing') {
+        const message = outcome.kind === 'remote-missing'
+          ? `Sync paused: ${outcome.count} tracked ${outcome.count === 1 ? 'file is' : 'files are'} missing from QStorage. Choose Review sync in the plugin settings.`
+          : `Sync paused: it would delete ${outcome.count} files. Choose Review sync in the plugin settings.`;
         this.autoPause(
-          'mass-deletion', syncEngine, outcome.fullyChecked,
-          `Sync paused: it would delete ${outcome.count} files. Choose Review sync in the plugin settings.`
+          outcome.kind, syncEngine, outcome.fullyChecked, message
         );
         return;
       }

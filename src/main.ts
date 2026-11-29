@@ -2,7 +2,7 @@ import { Plugin, Notice, Platform, addIcon } from 'obsidian';
 import { AITTA_ICON_ID, AITTA_ICON_SVG } from './icon';
 import { AittaSettings, DEFAULT_SETTINGS, AittaSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
-import { SyncPreviewModal } from './sync-preview-modal';
+import { SyncPreviewModal, type SyncReport } from './sync-preview-modal';
 import { openTrashRecovery } from './restore-trash-modal';
 import { RESTORE_COMMAND } from './restore-trash';
 import { SyncStatusBar } from './status-bar';
@@ -28,6 +28,8 @@ export default class AittaPlugin extends Plugin {
   private settingTab: AittaSettingTab | null = null;
   private manualPreview: SyncPreviewModal | null = null;
   private manualActivity?: SyncActivity;
+  private manualProgress?: { stage: string; count?: string };
+  private manualResult?: { target: { bucket: string; prefix: string }; report: SyncReport };
   private autoSyncRunning = false;
   private autoProgress?: { done: number; total: number };
   private syncError?: string;
@@ -73,6 +75,7 @@ export default class AittaPlugin extends Plugin {
         this.autoSyncRunning = false;
         this.autoProgress = undefined;
         const target = engine.getTarget();
+        this.manualResult = undefined;
         this.updateHistory({
           ...target, ...this.historyFor(target),
           ...(fullyChecked ? { lastCheckedAt: Date.now(), changesPending: true } : {}),
@@ -209,6 +212,7 @@ export default class AittaPlugin extends Plugin {
     }
     if (this.unloaded) return;
     this.syncEngine = null;
+    this.manualResult = undefined;
     this.syncError = undefined;
 
     // Normalize what was typed ("vault" -> "vault/").
@@ -268,7 +272,7 @@ export default class AittaPlugin extends Plugin {
     const history = configured ? this.historyFor(this.currentTarget()) : undefined;
     const paused = this.settings.autoSyncPaused;
     let activity = this.manualActivity;
-    if (this.autoSyncRunning) {
+    if (this.autoSyncRunning && !activity) {
       if (!this.settings.autoSyncEnabled) activity = 'stopping';
       else if (paused) activity = 'pausing';
       else activity = this.autoProgress ? 'syncing' : 'checking';
@@ -280,6 +284,13 @@ export default class AittaPlugin extends Plugin {
       lastCheckedAt: history?.lastCheckedAt,
       busy: Boolean(activity),
       error,
+      pauseDetail: history?.pauseReason && error && !activity
+        ? 'Auto-sync is still paused. Review sync to try again.'
+        : undefined,
+      manualProgress: this.manualProgress,
+      manualResult: configured && this.syncEngine && this.matchesCurrentTarget(this.manualResult?.target)
+        ? this.manualResult?.report
+        : undefined,
       progress: this.autoProgress,
       autoSyncRunning: this.autoSyncRunning,
       lastAutoOutcome: this.lastSync?.trigger === 'auto' ? this.lastSync.summary : undefined,
@@ -324,21 +335,23 @@ export default class AittaPlugin extends Plugin {
     this.lastSync = { at: Date.now(), trigger, summary };
   }
 
-  markSuccessfulCheck(manual: boolean, engine = this.syncEngine, changesPending = false): void {
+  markSuccessfulCheck(manual: boolean | 'preview', engine = this.syncEngine, changesPending = false, scoped = false): void {
     if (!engine) return;
     const target = engine.getTarget();
     const current = this.matchesCurrentTarget(target);
     const previous = this.historyFor(target);
     // Reviewing a pending plan does not clear a safety pause.
-    const clearPause = manual && !changesPending;
+    const clearPause = manual === true && !changesPending;
     const resumed = clearPause && Boolean(previous?.pauseReason);
     this.updateHistory({
       ...target,
-      lastCheckedAt: Date.now(),
+      // A follow-up of a few files says nothing about the rest of the vault,
+      // so the last successful check stays the last full one.
+      lastCheckedAt: scoped ? previous?.lastCheckedAt : Date.now(),
       changesPending,
       pauseReason: clearPause ? undefined : previous?.pauseReason,
     });
-    if (current) this.syncError = undefined;
+    if (current && manual !== 'preview') this.syncError = undefined;
     if (current && resumed) {
       this.configureAutoSync();
       if (!this.autoSyncManager?.isPaused() && this.settings.autoSyncEnabled) new Notice('Auto-sync resumed');
@@ -349,7 +362,31 @@ export default class AittaPlugin extends Plugin {
 
   setManualActivity(activity?: SyncActivity): void {
     this.manualActivity = activity;
+    this.manualProgress = undefined;
     this.refreshSyncStatus();
+  }
+
+  setManualProgress(stage: string, count?: string): void {
+    if (this.unloaded || this.manualProgress?.stage === stage && this.manualProgress.count === count) return;
+    this.manualProgress = { stage, count };
+    this.refreshSyncStatus();
+  }
+
+  isCurrentSyncEngine(engine: SyncEngine): boolean {
+    return !this.unloaded && this.syncEngine === engine && this.matchesCurrentTarget(engine.getTarget());
+  }
+
+  rememberManualResult(engine: SyncEngine, report: SyncReport): void {
+    if (!this.isCurrentSyncEngine(engine)) return;
+    this.manualResult = { target: engine.getTarget(), report };
+    this.refreshSyncStatus();
+  }
+
+  showManualResult(): void {
+    const report = this.getSyncStatus().manualResult;
+    if (!report || !this.syncEngine || this.manualPreview) return;
+    this.manualPreview = new SyncPreviewModal(this.app, this.syncEngine, this, report);
+    this.manualPreview.open();
   }
 
   reportSyncProblem(detail: string): void {
@@ -372,7 +409,9 @@ export default class AittaPlugin extends Plugin {
       new Notice(this.isConfigured() ? 'Aitta is still starting, try again in a moment' : 'Configure QStorage credentials first');
       return;
     }
-    this.manualPreview = new SyncPreviewModal(this.app, this.syncEngine, this);
+    const remaining = this.manualResult?.report.followUpPaths;
+    this.manualResult = undefined;
+    this.manualPreview = new SyncPreviewModal(this.app, this.syncEngine, this, undefined, remaining?.length ? new Set(remaining) : undefined);
     this.manualPreview.open();
   }
 }

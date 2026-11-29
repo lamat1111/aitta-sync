@@ -156,22 +156,9 @@
   font-size: 0.85em;
 }
 
-.aitta-progress {
-  text-align: center;
-  padding: 2em 0;
-}
-
-.aitta-progress-counter {
-  font-size: 1.5em;
-  font-weight: 500;
-  margin-bottom: 1em;
-}
-
 .aitta-progress-file {
-  font-family: var(--font-monospace);
-  font-size: 0.9em;
   color: var(--text-muted);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .aitta-buttons {

@@ -32,7 +32,15 @@ export class ExclusionEngine {
     '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json',
   ];
 
-  constructor(config: ExclusionConfig, private downloadStaging?: string) {
+  constructor(config: ExclusionConfig, private downloadStaging?: string, pluginDir?: string, configDir = '.obsidian') {
+    const directories = new Set([
+      '.obsidian/plugins/aitta-sync', '.obsidian/plugins/obsidian-qstorage-sync',
+      `${configDir}/plugins/aitta-sync`, `${configDir}/plugins/obsidian-qstorage-sync`, pluginDir,
+    ]);
+    for (const dir of directories) {
+      if (dir) this.programmaticExclusions.push(canonicalPath(`${dir}/data.json`), canonicalPath(`${dir}/sync-state.json`));
+    }
+    if (downloadStaging) this.downloadStaging = canonicalPath(downloadStaging);
     // Paths and patterns are compared in NFC, so "Città/**" matches however the device spells it.
     this.userPatterns = config.userPatterns.map(canonicalPath);
   }

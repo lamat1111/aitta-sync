@@ -41,6 +41,7 @@ export class AittaSettingTab extends PluginSettingTab {
   plugin: AittaPlugin;
   private statusRow?: Setting;
   private syncButton?: ButtonComponent;
+  private resultButton?: ButtonComponent;
   private pauseRow?: Setting;
   private pauseButton?: ButtonComponent;
   private credentialDraft?: Pick<AittaSettings, 'accessKeyId' | 'secretAccessKey'>;
@@ -53,7 +54,7 @@ export class AittaSettingTab extends PluginSettingTab {
   hide(): void {
     this.credentialDraft = undefined;
     this.statusRow = this.pauseRow = undefined;
-    this.syncButton = this.pauseButton = undefined;
+    this.syncButton = this.resultButton = this.pauseButton = undefined;
     // Apply connection changes the user typed but did not leave the field for.
     void this.plugin.flushReinitialize();
   }
@@ -64,7 +65,10 @@ export class AittaSettingTab extends PluginSettingTab {
       const { descEl } = this.statusRow;
       descEl.empty();
       descEl.createDiv({ cls: 'qstorage-status-label', text: status.label });
-      if (status.progress && status.progress.total > 0) {
+      if (status.manualProgress) {
+        descEl.createDiv({ text: status.manualProgress.stage });
+        if (status.manualProgress.count) descEl.createDiv({ text: status.manualProgress.count });
+      } else if (status.progress && status.progress.total > 0) {
         const { done, total } = status.progress;
         const progress = descEl.createEl('progress', { cls: 'aitta-sync-progress', attr: { 'aria-label': 'Sync progress' } });
         progress.max = total;
@@ -72,6 +76,11 @@ export class AittaSettingTab extends PluginSettingTab {
         descEl.createDiv({ text: `${done} of ${total} files processed` });
       } else if (status.autoSyncRunning) {
         descEl.createEl('progress', { cls: 'aitta-sync-progress', attr: { 'aria-label': 'Sync progress' } });
+      }
+      if (!status.busy && status.error) descEl.createDiv({ text: status.error });
+      if (status.pauseDetail) descEl.createDiv({ text: status.pauseDetail });
+      if (!status.busy && status.manualResult) {
+        descEl.createDiv({ text: `Last manual sync: ${status.manualResult.summary}` });
       }
       if (!status.busy && status.lastAutoOutcome) {
         descEl.createDiv({ text: `Last auto-sync: ${status.lastAutoOutcome}` });
@@ -81,7 +90,6 @@ export class AittaSettingTab extends PluginSettingTab {
           ? `Last successful check: ${new Date(status.lastCheckedAt).toLocaleString()}`
           : 'No successful check yet',
       });
-      if (status.error) descEl.createDiv({ text: status.error });
       if (this.plugin.isConfigured()) {
         const { bucketName, bucketPrefix } = this.plugin.settings;
         descEl.createDiv({ text: `Bucket: ${bucketName.trim()}` });
@@ -90,6 +98,7 @@ export class AittaSettingTab extends PluginSettingTab {
       }
       this.syncButton.buttonEl.hidden = !this.plugin.isConfigured();
       this.syncButton.setButtonText(status.review ? 'Review sync' : 'Sync Now').setDisabled(status.busy);
+      if (this.resultButton) this.resultButton.buttonEl.hidden = status.busy || !status.manualResult;
     }
 
     if (this.pauseRow && this.pauseButton) {
@@ -122,6 +131,9 @@ export class AittaSettingTab extends PluginSettingTab {
     containerEl.empty();
     renderWordmark(containerEl);
     this.statusRow = new Setting(containerEl).setName('Sync status').setClass('aitta-status')
+      .addButton(button => {
+        this.resultButton = button.setButtonText('View last result').onClick(() => this.plugin.showManualResult());
+      })
       .addButton(button => {
         this.syncButton = button.setCta().onClick(() => this.plugin.triggerSync());
       });

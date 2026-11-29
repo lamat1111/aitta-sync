@@ -53,6 +53,7 @@ interface LocalFileInfo {
 interface RemoteFileInfo {
   key: string;    // exact key in the bucket, relative to the prefix
   lastModified: Date;
+  etag?: string;
   size: number;
 }
 
@@ -101,9 +102,13 @@ export class SyncAnalyzer {
     private shouldStop: () => boolean = () => false,
   ) {}
 
+  readonly inventory = new Map<string, string>();
+
   async analyze(
     awaitingIndex = new Map<string, string>(),
     onProgress?: (progress: AnalysisProgress) => void,
+    scope?: ReadonlySet<string>,
+    previousInventory?: ReadonlyMap<string, string>,
   ): Promise<SyncPlan> {
     this.checkRunning();
     onProgress?.({ stage: 'local' });
@@ -119,8 +124,20 @@ export class SyncAnalyzer {
       ...localFiles.keys(),
       ...remoteFiles.keys(),
       ...Object.keys(syncState.files).filter(p => !this.exclusionEngine.isExcluded(p)),
+      ...localUnreadable,
       ...duplicateNames,
     ]);
+
+    // Keep the full name inventory for alias detection. Only fetch object metadata
+    // for reviewed paths or entries whose inexpensive inventory evidence changed.
+    for (const path of allPaths) {
+      const local = localFiles.get(path);
+      const remote = remoteFiles.get(path);
+      const signature = JSON.stringify([local?.path, local?.mtime, local?.size, remote?.key,
+        remote?.lastModified.getTime(), remote?.size, remote?.etag, localUnreadable.has(path), duplicateNames.has(path)]);
+      this.inventory.set(path, signature);
+      if (scope && !scope.has(path) && (!previousInventory || previousInventory.get(path) === signature)) allPaths.delete(path);
+    }
 
     // Remote mtime is needed whenever there is something to compare it with.
     const pathsNeedingRemoteMtime = new Set([...allPaths].filter(
@@ -157,7 +174,7 @@ export class SyncAnalyzer {
       excludedCount: 0,
       localFileCount: localFiles.size,
       remoteFileCount: remoteFiles.size,
-      trackedFileCount: Object.keys(syncState.files).length,
+      trackedFileCount: Object.keys(syncState.files).filter(path => !this.exclusionEngine.isExcluded(path)).length,
       massDeletion: false,
     };
 
@@ -358,7 +375,7 @@ export class SyncAnalyzer {
         remoteFiles.delete(canonical);
         continue;
       }
-      remoteFiles.set(canonical, { key, lastModified: file.lastModified, size: file.size });
+      remoteFiles.set(canonical, file);
     }
     return { files: remoteFiles, duplicates };
   }

@@ -8,7 +8,7 @@
 
 import { App, Modal, Notice, Platform } from 'obsidian';
 import type AittaPlugin from './main';
-import type { PreviewDeletionPolicy, SyncEngine } from './sync-engine';
+import type { PreviewDeletionPolicy, PreviewProgress, SyncEngine } from './sync-engine';
 import type { AnalysisProgress } from './sync-analyzer';
 import type { SyncPlan, ConflictResolution } from './sync-types';
 import { ConflictResolutionModal } from './conflict-modal';
@@ -19,6 +19,16 @@ import { isRecoverablePath, recoveryNotice, RESTORE_COMMAND } from './restore-tr
 import type { RemoteTrashRetention } from './settings';
 
 const plural = (n: number, word: string) => `${n} ${word}${n !== 1 ? 's' : ''}`;
+
+export interface SyncReport {
+  summary: string;
+  followUpPaths?: string[];
+  needsAttention?: boolean;
+  errors?: Array<{ path: string; error: string }>;
+  skipped?: Array<{ path: string; reason: string }>;
+  unreadable?: string[];
+  duplicateNames?: string[];
+}
 
 export function localDeletionHeading(app: App, option = localTrashOption(app)): string {
   switch (option) {
@@ -63,6 +73,37 @@ const analysisMessages: Record<AnalysisProgress['stage'], string> = {
   finish: 'Finishing the check…',
 };
 
+function createProgressDisplay(container: HTMLElement, message: string, label: string) {
+  const stageEl = container.createDiv({ text: message, attr: { role: 'status' } });
+  const progressEl = container.createEl('progress', {
+    cls: 'aitta-sync-progress',
+    attr: { 'aria-label': label },
+  });
+  const countEl = container.createDiv({ cls: 'aitta-loading-count' });
+
+  const update = (stage: string, count?: { done: number; total: number; text: string }) => {
+    if (stageEl.textContent !== stage) stageEl.setText(stage);
+    if (count) {
+      progressEl.max = count.total;
+      progressEl.value = count.done;
+      if (countEl.textContent !== count.text) countEl.setText(count.text);
+    } else {
+      progressEl.removeAttribute('value');
+      progressEl.removeAttribute('max');
+      countEl.empty();
+    }
+  };
+
+  return {
+    update,
+    showAnalysis(progress: AnalysisProgress, stage = analysisMessages[progress.stage]) {
+      update(stage, progress.stage === 'timestamps'
+        ? { ...progress, text: `${progress.done} of ${progress.total} checks complete` }
+        : undefined);
+    },
+  };
+}
+
 export class SyncPreviewModal extends Modal {
   private plan: SyncPlan | null = null;
   private isExecuting = false;
@@ -70,45 +111,33 @@ export class SyncPreviewModal extends Modal {
   private retryOnClose = false;
   private deletionPolicy!: PreviewDeletionPolicy;
 
-  constructor(app: App, private syncEngine: SyncEngine, private plugin: AittaPlugin) {
+  constructor(app: App, private syncEngine: SyncEngine, private plugin: AittaPlugin, private report?: SyncReport, private reviewPaths?: ReadonlySet<string>) {
     super(app);
   }
 
   async onOpen() {
     this.isOpen = true;
-    this.plugin.setManualActivity('checking');
     const { contentEl } = this;
     contentEl.empty();
     contentEl.addClass('aitta-preview');
+    if (this.report) {
+      this.renderResult(this.report);
+      return;
+    }
+    this.plugin.setManualActivity('checking');
     contentEl.createEl('h2', { text: 'Sync preview' });
     const loadingEl = contentEl.createDiv({ cls: 'aitta-loading' });
-    const stageEl = loadingEl.createDiv({ text: 'Waiting to check for changes…', attr: { role: 'status' } });
-    const progressEl = loadingEl.createEl('progress', {
-      cls: 'aitta-sync-progress',
-      attr: { 'aria-label': 'Current check progress' },
-    });
-    const countEl = loadingEl.createDiv({ cls: 'aitta-loading-count' });
+    const display = createProgressDisplay(loadingEl, 'Waiting to check for changes…', 'Current check progress');
 
     try {
       const plan = await this.syncEngine.analyze(progress => {
-        if (!this.isOpen) return;
-        const message = analysisMessages[progress.stage];
-        if (stageEl.textContent !== message) stageEl.setText(message);
-        if (progress.stage === 'timestamps') {
-          progressEl.max = progress.total;
-          progressEl.value = progress.done;
-          countEl.setText(`${progress.done} of ${progress.total} checks complete`);
-        } else {
-          progressEl.removeAttribute('value');
-          progressEl.removeAttribute('max');
-          countEl.empty();
-        }
-      });
+        if (this.isOpen) display.showAnalysis(progress);
+      }, this.reviewPaths);
       const empty = countChanges(plan) === 0 && plan.conflicts.length === 0;
       if (empty) await this.syncEngine.pruneRemoteTrash();
       if (!this.isOpen) return;
       if (this.syncEngine !== this.plugin.syncEngine) {
-        this.renderProblems('The connection changed. Retry to check the current vault destination.', [], [], []);
+        this.renderResult({ summary: 'The connection changed. Review the current vault destination again.', needsAttention: true });
         return;
       }
       this.plan = plan;
@@ -121,23 +150,28 @@ export class SyncPreviewModal extends Modal {
         const summary = `${plural(plan.unreadable.length, 'file')} could not be checked`;
         this.plugin.recordSync('manual', summary);
         this.plugin.reportSyncProblem(summary);
-        this.renderProblems(summary, [], [], plan.unreadable);
+        const report = { summary, needsAttention: true, unreadable: plan.unreadable, duplicateNames: plan.duplicateNames };
+        this.plugin.rememberManualResult(this.syncEngine, report);
+        this.renderResult(report);
         return;
       }
       if (plan.unreadable.length === 0) {
         this.plugin.recordSync('manual', empty ? 'no changes' : 'changes found in preview');
-        this.plugin.markSuccessfulCheck(true, this.syncEngine, !empty);
+        this.plugin.markSuccessfulCheck(empty ? true : 'preview', this.syncEngine, !empty, Boolean(this.reviewPaths));
+        if (empty) this.plugin.rememberManualResult(this.syncEngine, { summary: this.reviewPaths ? 'The reviewed files are up to date.' : 'Everything is up to date.' });
       }
       this.renderPreview(contentEl, plan);
     } catch (error: any) {
       const message = error?.message || 'Unknown error';
       logger.error('Sync analysis failed:', error);
       if (!this.isOpen) return;
+      const report = { summary: `Analysis failed: ${message}`, needsAttention: true };
       if (this.syncEngine === this.plugin.syncEngine) {
         this.plugin.recordSync('manual', `analysis failed: ${message}`);
         this.plugin.reportSyncProblem('Analysis failed');
+        this.plugin.rememberManualResult(this.syncEngine, report);
       }
-      this.renderProblems(`Analysis failed: ${message}`, [], [], []);
+      this.renderResult(report);
     } finally {
       if (this.isOpen) this.plugin.setManualActivity();
     }
@@ -147,7 +181,7 @@ export class SyncPreviewModal extends Modal {
     const containerEl = contentEl.createDiv({ cls: 'aitta-scroll' });
     const totalChanges = countChanges(plan);
     if (totalChanges === 0 && plan.conflicts.length === 0) {
-      containerEl.createDiv({ cls: 'aitta-summary', text: 'Everything is up to date' });
+      containerEl.createDiv({ cls: 'aitta-summary', text: this.reviewPaths ? 'The reviewed files are up to date.' : 'Everything is up to date' });
       const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
       buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
       return;
@@ -166,6 +200,11 @@ export class SyncPreviewModal extends Modal {
       plan.conflicts.length > 0 ? plural(plan.conflicts.length, 'conflict') : '',
     ].filter(Boolean).join(', ');
     if (summary) containerEl.createDiv({ cls: 'aitta-summary', text: summary });
+    containerEl.createEl('p', {
+      text: plan.deletions.length || plan.localDeletions.length
+        ? 'Aitta checks the vault again before applying removals.'
+        : 'Aitta checks the reviewed files before applying changes. Files that changed again stay untouched.',
+    });
 
     const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
     buttons.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
@@ -243,14 +282,19 @@ export class SyncPreviewModal extends Modal {
     if (highlight) details.addClass('aitta-section-conflict');
     details.createEl('summary', { text: `${title} (${count})` });
 
-    if (files.length > 0) {
+    if (files.length === 0) return;
+    const renderFiles = () => {
+      if (!details.open) return;
+      details.removeEventListener('toggle', renderFiles);
       const fileList = details.createDiv({ cls: 'aitta-file-list' });
       for (const file of files) {
         const item = fileList.createDiv({ cls: 'aitta-file-item' });
         item.createDiv({ cls: 'aitta-file-path', text: file.path });
         item.createDiv({ cls: 'aitta-file-reason', text: file.reason });
       }
-    }
+    };
+    if (details.open) renderFiles();
+    else details.addEventListener('toggle', renderFiles);
   }
 
   private async executeSyncPlan(keepLocalCopies: boolean) {
@@ -268,37 +312,88 @@ export class SyncPreviewModal extends Modal {
 
   private async executeSyncWithResolutions(resolutions: ConflictResolution[] | null, keepLocalCopies: boolean) {
     if (!this.plan || !this.isOpen || this.isExecuting) return;
+    const plan = this.plan;
     this.isExecuting = true;
     this.plugin.setManualActivity('syncing');
 
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl('h2', { text: 'Syncing...' });
-    const progress = contentEl.createDiv({ cls: 'aitta-progress' });
-    const counterEl = progress.createDiv({ cls: 'aitta-progress-counter' });
-    const fileEl = progress.createDiv({ cls: 'aitta-progress-file' });
+    contentEl.createEl('h2', { text: 'Sync approved' });
+    const approved = [
+      plan.uploads.length ? plural(plan.uploads.length, 'upload') : '',
+      plan.downloads.length ? plural(plan.downloads.length, 'download') : '',
+      plan.deletions.length ? plural(plan.deletions.length, 'QStorage removal') : '',
+      !keepLocalCopies && plan.localDeletions.length ? plural(plan.localDeletions.length, 'local removal') : '',
+      resolutions?.length ? plural(resolutions.length, 'conflict resolution') : '',
+    ].filter(Boolean).join(', ');
+    if (approved) contentEl.createDiv({ cls: 'aitta-summary', text: approved });
+    const loadingEl = contentEl.createDiv({ cls: 'aitta-loading aitta-scroll' });
+    const recheckMessage = plan.deletions.length || plan.localDeletions.length
+      ? 'Checking the vault for changes made since your review…' : 'Checking the reviewed files…';
+    const display = createProgressDisplay(loadingEl, recheckMessage, 'Sync progress');
+    const fileEl = loadingEl.createDiv({ cls: 'aitta-progress-file' });
+    const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
+    const hideButton = buttons.createEl('button', { text: 'Hide and keep syncing' });
+    hideButton.disabled = true;
+    hideButton.addEventListener('click', () => this.close());
+
+    const update = (stage: string, count?: { done: number; total: number; text: string }, path?: string) => {
+      this.plugin.setManualProgress(stage, count?.text);
+      if (!this.isOpen) return;
+      display.update(stage, count);
+      const file = path ? `Latest file: ${path}` : '';
+      if (fileEl.textContent !== file) fileEl.setText(file);
+    };
+    update(recheckMessage);
+    const showProgress = (progress: PreviewProgress) => {
+      switch (progress.stage) {
+        case 'recheck': {
+          const check = progress.progress;
+          update(recheckMessage, check.stage === 'timestamps'
+            ? { ...check, text: `${check.done} of ${check.total} QStorage timestamp checks complete` }
+            : undefined);
+          break;
+        }
+        case 'apply':
+          update('Applying file changes…', {
+            ...progress, text: `${progress.done} of ${progress.total} files processed`,
+          }, progress.path);
+          break;
+        case 'verify':
+          update('Verifying new uploads in QStorage…');
+          break;
+        case 'retry':
+          update(`Retrying ${plural(progress.count, 'upload')} in QStorage (attempt ${progress.attempt} of ${progress.maxAttempts})…`);
+          break;
+        case 'finish':
+          update('Finishing sync…');
+          break;
+      }
+    };
 
     try {
       await this.plugin.flushReinitialize();
       if (!this.isOpen) return;
       if (this.syncEngine !== this.plugin.syncEngine) {
-        this.renderProblems('Sync settings changed. Retry to review a fresh plan.', [], [], []);
+        this.renderResult({ summary: 'Sync settings changed. Review the vault again to see the current changes.', needsAttention: true });
         return;
       }
+      hideButton.disabled = false;
       const { result, conflictResult, keptLocally } = await this.syncEngine.executePreviewed(
-        this.plan,
+        plan,
         resolutions,
-        (currentFile: string, done: number, total: number) => {
-          counterEl.setText(`${done} / ${total}`);
-          fileEl.setText(currentFile);
-        },
+        showProgress,
         this.deletionPolicy,
         keepLocalCopies,
       );
+      if (!this.plugin.isCurrentSyncEngine(this.syncEngine)) {
+        if (this.isOpen) this.close();
+        return;
+      }
 
       const uploaded = result.uploaded + (conflictResult?.uploaded ?? 0);
       const downloaded = result.downloaded + (conflictResult?.downloaded ?? 0);
-      let message = `Synced: ${uploaded} uploaded, ${downloaded} downloaded`;
+      let message = `${uploaded} uploaded, ${downloaded} downloaded`;
       if (result.deleted > 0) message += `, ${result.deleted} deleted from QStorage`;
       if (result.trashedLocally > 0) message += `, ${result.trashedLocally} deleted on this device`;
       if (keptLocally > 0) message += `, ${plural(keptLocally, 'missing file')} kept on this device`;
@@ -309,21 +404,24 @@ export class SyncPreviewModal extends Modal {
 
       const errors = [...result.errors, ...(conflictResult?.errors ?? [])];
       const skipped = [...result.skipped, ...(conflictResult?.skipped ?? [])];
-      if (skipped.length > 0) message += ` (${skipped.length} skipped: changed during sync, run Sync again)`;
-      if (errors.length > 0) message += ` (${plural(errors.length, 'error')})`;
+      if (skipped.length > 0) message += `, ${skipped.length} skipped`;
+      if (errors.length > 0) message += `, ${plural(errors.length, 'file')} failed`;
       for (const e of errors) logger.error(`${e.path}: ${e.error}`);
       for (const s of skipped) logger.warn(`skipped ${s.path}: ${s.reason}`);
 
-      if (result.unreadable.length > 0) message += ` (${plural(result.unreadable.length, 'file')} could not be checked)`;
-      new Notice(message + recoveryNotice(result.retainedRemotely), 10000);
+      if (result.unreadable.length > 0) message += `, ${plural(result.unreadable.length, 'file')} could not be checked`;
+      const needsAttention = Boolean(errors.length || skipped.length || result.unreadable.length);
+      const report = {
+        summary: message + recoveryNotice(result.retainedRemotely),
+        followUpPaths: needsAttention && !this.reviewPaths && !keptLocally
+          ? [...new Set([...errors.map(e => e.path), ...skipped.map(s => s.path), ...result.unreadable])]
+          : undefined,
+        needsAttention, errors, skipped, unreadable: result.unreadable, duplicateNames: result.duplicateNames,
+      };
+      new Notice(`${needsAttention ? 'Sync needs attention' : 'Sync complete'}\n${report.summary}`, 10000);
       logger.info(message);
       this.plugin.recordSync('manual', message);
 
-      // Only a complete run against the current destination may lift an auto-pause.
-      if (this.syncEngine !== this.plugin.syncEngine) {
-        this.close();
-        return;
-      }
       if (errors.length > 0) {
         this.plugin.reportSyncProblem(`${plural(errors.length, 'file')} failed`);
       } else if (result.unreadable.length > 0) {
@@ -331,57 +429,56 @@ export class SyncPreviewModal extends Modal {
       } else if (skipped.length > 0) {
         this.plugin.reportSyncProblem(`${plural(skipped.length, 'file')} skipped, sync again`);
       } else {
-        this.plugin.markSuccessfulCheck(true, this.syncEngine, keptLocally > 0);
+        this.plugin.markSuccessfulCheck(true, this.syncEngine, keptLocally > 0, Boolean(this.reviewPaths));
       }
 
-      // Mobile has no developer console: show what went wrong right here.
-      if (errors.length > 0 || skipped.length > 0 || result.unreadable.length > 0) {
-        if (this.isOpen) this.renderProblems(message, errors, skipped, result.unreadable, result.duplicateNames);
-        return;
-      }
+      this.plugin.rememberManualResult(this.syncEngine, report);
+      if (this.isOpen) this.renderResult(report);
     } catch (error: any) {
-      new Notice(`Sync failed: ${error?.message || 'Unknown error'}`);
       logger.error('Sync failed:', error);
-      if (this.syncEngine === this.plugin.syncEngine) {
+      const report = { summary: `Sync failed: ${error?.message || 'Unknown error'}`, needsAttention: true };
+      if (this.plugin.isCurrentSyncEngine(this.syncEngine)) {
+        new Notice(report.summary);
         this.plugin.recordSync('manual', `failed: ${error?.message || 'Unknown error'}`);
         this.plugin.reportSyncProblem('Sync failed');
+        this.plugin.rememberManualResult(this.syncEngine, report);
       }
-      if (this.isOpen) this.renderProblems(`Sync failed: ${error?.message || 'Unknown error'}`, [], [], []);
+      if (this.isOpen) this.renderResult(report);
       return;
     } finally {
       this.isExecuting = false;
       if (this.isOpen) this.plugin.setManualActivity();
       else this.plugin.previewClosed(this);
     }
-    if (this.isOpen) this.close();
   }
 
-  private renderProblems(
-    summary: string,
-    errors: Array<{ path: string; error: string }>,
-    skipped: Array<{ path: string; reason: string }>,
-    unreadable: string[],
-    duplicateNames?: string[],
-  ) {
+  private renderResult({
+    summary, needsAttention, errors = [], skipped = [], unreadable = [], duplicateNames, followUpPaths,
+  }: SyncReport) {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl('h2', { text: 'Sync needs attention' });
+    contentEl.createEl('h2', { text: needsAttention ? 'Sync needs attention' : 'Sync complete' });
     const problems = contentEl.createDiv({ cls: 'aitta-scroll' });
     problems.createDiv({ cls: 'aitta-summary', text: summary });
+    if (this.plugin.getSyncStatus().review) {
+      problems.createEl('p', { text: 'Auto-sync is still paused. Review sync again when you’re ready.' });
+    }
     if (errors.length > 0) {
       this.renderSection(problems, 'Failed', errors.length, errors.map(e => ({ path: e.path, reason: e.error })), false, true);
     }
     if (skipped.length > 0) {
-      this.renderSection(problems, 'Skipped (sync again)', skipped.length, skipped.map(s => ({ path: s.path, reason: s.reason })), false);
+      this.renderSection(problems, 'Not applied yet', skipped.length, skipped.map(s => ({ path: s.path, reason: s.reason })), false);
     }
     if (unreadable.length > 0) {
       this.renderSection(problems, 'Could not be checked', unreadable.length, this.unreadableItems(unreadable, duplicateNames), false, true);
     }
     const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
-    buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
+    buttons.createEl('button', { text: 'Close', cls: needsAttention ? undefined : 'mod-cta' })
+      .addEventListener('click', () => this.close());
+    if (!needsAttention) return;
     buttons.createEl('button', { text: 'Copy diagnostic report' })
       .addEventListener('click', () => void copyDiagnosticReport(this.app, this.plugin));
-    buttons.createEl('button', { text: 'Retry', cls: 'mod-cta' }).addEventListener('click', () => {
+    buttons.createEl('button', { text: followUpPaths?.length ? `Review ${plural(followUpPaths.length, 'remaining file')}` : 'Review vault again', cls: 'mod-cta' }).addEventListener('click', () => {
       if (this.retryOnClose) return;
       this.retryOnClose = true;
       this.close();

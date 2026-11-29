@@ -353,7 +353,9 @@ function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function httpS3(store: Map<string, { body: Uint8Array; mtime: string; lastModified: Date }>, state: { suspended: boolean }) {
+type HttpTestObject = { body: Uint8Array; mtime: string; uploadId: string; lastModified: Date };
+
+function httpS3(store: Map<string, HttpTestObject>, state: { suspended: boolean }) {
   const ok = (body: Uint8Array | string = '', headers: Record<string, string> = {}) => ({
     status: 200, headers, arrayBuffer: (typeof body === 'string' ? new TextEncoder().encode(body) : body).slice().buffer,
   });
@@ -374,10 +376,14 @@ function httpS3(store: Map<string, { body: Uint8Array; mtime: string; lastModifi
       if (!o) return { status: 404, headers: {}, arrayBuffer: new ArrayBuffer(0) };
       return ok(p.method === 'GET' ? o.body : '', {
         'content-length': String(o.body.byteLength), 'last-modified': o.lastModified.toUTCString(), 'x-amz-meta-mtime': o.mtime, etag: '"e"',
+        'x-amz-meta-upload-id': o.uploadId,
       });
     }
     if (p.method === 'PUT') {
-      store.set(key, { body: new Uint8Array(p.body), mtime: p.headers['x-amz-meta-mtime'], lastModified: new Date(clock.now) });
+      store.set(key, {
+        body: new Uint8Array(p.body), mtime: p.headers['x-amz-meta-mtime'],
+        uploadId: p.headers['x-amz-meta-upload-id'], lastModified: new Date(clock.now),
+      });
       return ok('', { etag: '"e"' });
     }
     throw new Error(`unexpected ${p.method} ${p.url}`);
@@ -385,7 +391,7 @@ function httpS3(store: Map<string, { body: Uint8Array; mtime: string; lastModifi
 }
 
 test('a request cut off by app suspension times out, and the next sync after resume completes', { timeout: 10_000 }, async () => {
-  const store = new Map<string, { body: Uint8Array; mtime: string; lastModified: Date }>();
+  const store = new Map<string, HttpTestObject>();
   const state = { suspended: false };
   const savedDelay = retryDefaults.baseDelay;
   retryDefaults.baseDelay = 1;

@@ -76,8 +76,20 @@
 
 .aitta-loading {
   text-align: center;
-  color: var(--text-muted);
   padding: 2em 0;
+}
+
+.aitta-loading .aitta-sync-progress {
+  display: block;
+  width: min(100%, 20rem);
+  margin: 0.75em auto 0;
+}
+
+.aitta-loading-count {
+  color: var(--text-muted);
+  min-height: 1.5em;
+  margin-top: 0.25em;
+  font-variant-numeric: tabular-nums;
 }
 
 .aitta-error {
@@ -234,14 +246,42 @@
 /* Mass-deletion confirmation in the sync preview */
 .aitta-mass-deletion {
   margin: 12px 0;
-  padding: 8px 12px;
+  padding: 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-inline-start: 3px solid var(--text-error);
   border-radius: 4px;
-  background-color: var(--background-modifier-error);
+  background-color: var(--background-primary);
   color: var(--text-normal);
 }
 
 .aitta-mass-deletion p {
   margin: 0 0 8px 0;
+}
+
+.aitta-mass-deletion label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: var(--font-semibold);
+  cursor: pointer;
+}
+
+.aitta-mass-deletion input[type="checkbox"] {
+  --checkbox-size: 20px;
+  flex: none;
+  width: var(--checkbox-size);
+  height: var(--checkbox-size);
+  margin: 0;
+}
+
+.aitta-mass-deletion input[type="checkbox"]:not(:checked) {
+  border: 2px solid var(--text-normal);
+}
+
+.aitta-mass-deletion input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--text-normal);
+  outline-offset: 3px;
 }
 
 .qstorage-diagnostic-report {

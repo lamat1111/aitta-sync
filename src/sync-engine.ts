@@ -16,10 +16,11 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import type AittaPlugin from './main';
 import type { RemoteTrashRetention } from './settings';
 import { createQStorageClient, normalizeBucketPrefix, type QStorageCredentials } from './qstorage-client';
-import { FileTransferManager } from './file-transfer';
+import { FileTransferManager, type UploadReceipt } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer, SyncAnalysisStopped, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, type ContentCompareCache } from './sync-analyzer';
+import type { AnalysisProgress } from './sync-analyzer';
 import type { SyncAction, SyncPlan, SyncResult, ConflictResolution } from './sync-types';
 import { hasNewerConflictVersion } from './sync-types';
 import { withRetry, classifyS3Error, retryDefaults, S3ErrorType } from './error-handler';
@@ -33,8 +34,13 @@ import {
 } from './restore-trash';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MIN_BATCH_UPLOAD_VERIFICATION = 16;
+const MAX_MISSING_UPLOAD_RETRIES = 3;
+const UNVERIFIED_UPLOAD = 'QStorage could not confirm the new upload. The local file was kept for the next sync.';
 
 type ProgressCallback = (current: string, done: number, total: number) => void;
+type UploadMetadata = UploadReceipt & { localMtime: number; remoteMtime: number; size: number };
+type UploadVerification = Omit<UploadMetadata, 'localMtime'>;
 
 export interface PreviewDeletionPolicy {
   remoteTrashRetention: RemoteTrashRetention;
@@ -46,7 +52,8 @@ export type AutoSyncOutcome =
   | { kind: 'nothing'; unreadable: string[] }
   | { kind: 'synced'; result: SyncResult }
   | { kind: 'conflicts'; count: number; fullyChecked: boolean }
-  | { kind: 'mass-deletion'; count: number; fullyChecked: boolean };
+  | { kind: 'mass-deletion'; count: number; fullyChecked: boolean }
+  | { kind: 'remote-missing'; count: number; fullyChecked: boolean };
 
 export interface ConflictResult {
   uploaded: number;
@@ -156,8 +163,8 @@ export class SyncEngine {
     return run;
   }
 
-  analyze(): Promise<SyncPlan> {
-    return this.runExclusive(() => this.analyzeUnlocked());
+  analyze(onProgress?: (progress: AnalysisProgress) => void): Promise<SyncPlan> {
+    return this.runExclusive(() => this.analyzeUnlocked(undefined, onProgress));
   }
 
   listTrashCopies(): Promise<TrashCopy[]> {
@@ -267,7 +274,8 @@ export class SyncEngine {
 
   /**
    * Auto-sync: analyze and execute in one locked step. Never executes a plan
-   * with conflicts or a suspicious number of deletions; the caller pauses.
+   * with conflicts, unconfirmed remote removals or a suspicious number of
+   * deletions; the caller pauses.
    */
   syncAuto(onProgress?: ProgressCallback, shouldStop?: () => boolean): Promise<AutoSyncOutcome> {
     return this.runExclusive(async () => {
@@ -286,8 +294,11 @@ export class SyncEngine {
       if (plan.massDeletion) {
         return { kind: 'mass-deletion', count: plan.deletions.length + plan.localDeletions.length, fullyChecked: plan.unreadable.length === 0 };
       }
+      if (plan.localDeletions.length > 0) {
+        return { kind: 'remote-missing', count: plan.localDeletions.length, fullyChecked: plan.unreadable.length === 0 };
+      }
       const changes = plan.uploads.length + plan.downloads.length + plan.deletions.length
-        + plan.localDeletions.length + plan.staleMetadata.length;
+        + plan.staleMetadata.length;
       if (changes === 0) {
         await this.pruneRemoteTrashUnlocked();
         return { kind: 'nothing', unreadable: plan.unreadable };
@@ -306,8 +317,9 @@ export class SyncEngine {
     previewed: SyncPlan,
     resolutions: ConflictResolution[] | null,
     onProgress?: ProgressCallback,
-    deletionPolicy?: PreviewDeletionPolicy
-  ): Promise<{ result: SyncResult; conflictResult: ConflictResult | null }> {
+    deletionPolicy?: PreviewDeletionPolicy,
+    keepLocalCopies = false,
+  ): Promise<{ result: SyncResult; conflictResult: ConflictResult | null; keptLocally: number }> {
     return this.runExclusive(async () => {
       const fresh = await this.analyzeUnlocked();
       const skipped: Array<{ path: string; reason: string }> = [];
@@ -322,7 +334,11 @@ export class SyncEngine {
         for (const action of list) {
           unreviewed.delete(action.path);
           const now = freshByPath.get(action.path);
-          if (now && now.type === action.type) {
+          const sameLocalVersion = now && (
+            now.type !== 'delete_local' ||
+            (localPathOf(now) === localPathOf(action) && now.localMtime === action.localMtime)
+          );
+          if (now && now.type === action.type && sameLocalVersion) {
             kept.push(now);
           } else {
             skipped.push({ path: action.path, reason: 'changed since the preview; run Sync again' });
@@ -331,12 +347,13 @@ export class SyncEngine {
         return kept;
       };
 
+      const localDeletions = keep(previewed.localDeletions);
       const plan: SyncPlan = {
         ...fresh,
         uploads: keep(previewed.uploads),
         downloads: keep(previewed.downloads),
         deletions: keep(previewed.deletions),
-        localDeletions: keep(previewed.localDeletions),
+        localDeletions: keepLocalCopies ? [] : localDeletions,
         conflicts: [],
       };
       if (fresh.massDeletion && !previewed.massDeletion) {
@@ -369,7 +386,7 @@ export class SyncEngine {
         onProgress?.(current, offset + done, offset + total), deletionPolicy
       );
       result.skipped.unshift(...skipped);
-      return { result, conflictResult };
+      return { result, conflictResult, keptLocally: keepLocalCopies ? localDeletions.length : 0 };
     });
   }
 
@@ -448,8 +465,12 @@ export class SyncEngine {
     return this.metadataManager;
   }
 
-  private async analyzeUnlocked(shouldStop?: () => boolean): Promise<SyncPlan> {
+  private async analyzeUnlocked(
+    shouldStop?: () => boolean,
+    onProgress?: (progress: AnalysisProgress) => void,
+  ): Promise<SyncPlan> {
     if (!this.exclusionEngine) throw new Error('SyncEngine not initialized');
+    onProgress?.({ stage: 'recovery' });
     await this.downloadWriter.recover();
     const analyzer = new SyncAnalyzer(
       this.plugin.app.vault,
@@ -459,7 +480,8 @@ export class SyncEngine {
       this.compareCache,
       () => this.stopping || Boolean(shouldStop?.()),
     );
-    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex);
+    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress);
+    onProgress?.({ stage: 'finish' });
 
     // Files identical on both sides without history (new device, Force Full
     // Sync, new prefix) are in sync right now. Record that, or a later deletion
@@ -500,7 +522,7 @@ export class SyncEngine {
   }
 
   /** Upload a local file and return the metadata to record. */
-  private async uploadLocal(localPath: string, remotePath: string, beforeUpload?: (readMtime: number) => Promise<void>): Promise<{ localMtime: number; remoteMtime: number; size: number }> {
+  private async uploadLocal(localPath: string, remotePath: string, beforeUpload?: (readMtime: number) => Promise<void>): Promise<UploadMetadata> {
     const transferManager = this.requireTransfer();
     const stat = await this.adapter.stat(localPath);
     if (!stat || stat.type === 'folder') throw new Error(`File not found: ${localPath}`);
@@ -519,11 +541,17 @@ export class SyncEngine {
       // A follow-up edit must not reuse a timestamp from before the recovery.
       remoteMtime = previous.remoteMtime + 2 * MTIME_TOLERANCE_MS;
     }
-    await withRetry(async () => {
-      if (beforeUpload) await beforeUpload(stat.mtime);
-      await transferManager.upload(remotePath, content, remoteMtime, stat.mtime);
+    const response = await withRetry(async () => {
+      try {
+        if (beforeUpload) await beforeUpload(stat.mtime);
+      } catch (error) {
+        if (error instanceof ChangedSinceAnalysis) return error;
+        throw error;
+      }
+      return transferManager.upload(remotePath, content, remoteMtime, stat.mtime);
     }, RETRY('upload', remotePath));
-    return { localMtime: stat.mtime, remoteMtime, size: content.byteLength };
+    if (response instanceof ChangedSinceAnalysis) throw response;
+    return { localMtime: stat.mtime, remoteMtime, size: content.byteLength, ...response };
   }
 
   /**
@@ -641,17 +669,61 @@ export class SyncEngine {
       onProgress?.(action.path, done, total);
     };
 
+    const newUploads = new Map<SyncAction, UploadMetadata>();
+    const recordUpload = (action: SyncAction, { localMtime, remoteMtime, size }: UploadMetadata) => {
+      metadataManager.updateFileMetadata(action.path, { localMtime, remoteMtime, size, syncedAt: Date.now(), hash: '' });
+      result.uploaded++;
+    };
+
     // Uploads: never overwrite a remote copy that changed after analysis.
     await transferManager.executeWithConcurrency(plan.uploads.map(action => guarded(action, async () => {
-      if (!this.sameMtime(await this.currentRemoteMtime(remotePathOf(action)), action.remoteMtime)) {
-        throw new ChangedSinceAnalysis('remote copy changed during sync; will re-check next sync');
-      }
-      const { localMtime, remoteMtime, size } = await this.uploadLocal(localPathOf(action), remotePathOf(action));
-      metadataManager.updateFileMetadata(action.path, {
-        localMtime, remoteMtime, syncedAt: Date.now(), size, hash: '',
+      const remotePath = remotePathOf(action);
+      const metadata = await this.uploadLocal(localPathOf(action), remotePath, async () => {
+        if (!this.sameMtime(await this.currentRemoteMtime(remotePath), action.remoteMtime)) {
+          throw new ChangedSinceAnalysis('remote copy changed during sync; will re-check next sync');
+        }
       });
-      result.uploaded++;
+      if (action.remoteMtime === null) newUploads.set(action, metadata);
+      else {
+        await this.requireUploadedObject(remotePath, metadata);
+        recordUpload(action, metadata);
+      }
     })), 3);
+
+    if (newUploads.size > 0) {
+      onProgress?.('Verifying new uploads in QStorage…', done, total);
+      let missing = await this.verifyNewUploads(newUploads, recordUpload, result.errors);
+      for (let attempt = 1; missing.size && attempt <= MAX_MISSING_UPLOAD_RETRIES && !stopped(); attempt++) {
+        onProgress?.(`Retrying ${missing.size} missing uploads in QStorage (${attempt}/${MAX_MISSING_UPLOAD_RETRIES})…`, done, total);
+        const retried = new Map<SyncAction, UploadMetadata>();
+        await transferManager.executeWithConcurrency([...missing].map(([action, metadata]) => async () => {
+          if (stopped()) return;
+          const localPath = localPathOf(action), remotePath = remotePathOf(action);
+          try {
+            const uploaded = await this.uploadLocal(localPath, remotePath, async readMtime => {
+              if (stopped()) throw new ChangedSinceAnalysis('sync stopped before retrying the upload');
+              if (await this.currentRemoteMtime(remotePath) !== null) {
+                throw new ChangedSinceAnalysis('file appeared in QStorage; review it on the next sync');
+              }
+              const stat = await this.adapter.stat(localPath);
+              if (stopped()) throw new ChangedSinceAnalysis('sync stopped before retrying the upload');
+              if (readMtime !== metadata.localMtime || stat?.mtime !== metadata.localMtime || stat.size !== metadata.size) {
+                throw new ChangedSinceAnalysis('local file changed before the upload retry; review it on the next sync');
+              }
+            });
+            retried.set(action, uploaded);
+          } catch (error: any) {
+            missing.delete(action);
+            if (error instanceof ChangedSinceAnalysis) result.skipped.push({ path: action.path, reason: error.message });
+            else result.errors.push({ path: action.path, error: classifyS3Error(error).message });
+          }
+        }), 2);
+        for (const action of retried.keys()) missing.delete(action);
+        const stillMissing = await this.verifyNewUploads(retried, recordUpload, result.errors);
+        for (const [action, metadata] of stillMissing) missing.set(action, metadata);
+      }
+      for (const action of missing.keys()) result.errors.push({ path: action.path, error: UNVERIFIED_UPLOAD });
+    }
 
     // Downloads: never overwrite a local file edited after analysis.
     await transferManager.executeWithConcurrency(plan.downloads.map(action => guarded(action, async () => {
@@ -721,7 +793,7 @@ export class SyncEngine {
           throw new ChangedSinceAnalysis('file reappeared remotely; kept');
         }
         const localNow = await this.localMtime(localPath);
-        if (localNow !== null && !this.sameMtime(localNow, action.localMtime)) {
+        if (localNow !== null && localNow !== action.localMtime) {
           throw new ChangedSinceAnalysis('local file changed during sync; kept');
         }
         if (localNow !== null) {
@@ -743,6 +815,59 @@ export class SyncEngine {
 
     if (!stopped()) await this.pruneRemoteTrashUnlocked();
     return result;
+  }
+
+  private async verifyNewUploads(
+    uploads: ReadonlyMap<SyncAction, UploadMetadata>,
+    recordUpload: (action: SyncAction, metadata: UploadMetadata) => void,
+    errors: SyncResult['errors'],
+  ): Promise<Map<SyncAction, UploadMetadata>> {
+    const transfer = this.requireTransfer();
+    const missing = new Map<SyncAction, UploadMetadata>();
+    let listed = new Map<string, { size: number; etag?: string }>();
+    // QStorage has acknowledged new uploads that were subsequently missing.
+    // One paginated listing checks the bulk of a first sync in a few requests.
+    if (uploads.size >= MIN_BATCH_UPLOAD_VERIFICATION) {
+      try {
+        const files = await withRetry(() => transfer.listRemoteFiles());
+        listed = new Map(files.map(file => [file.key, file]));
+      } catch (error) {
+        logger.warn('Could not verify the new upload batch:', error);
+        for (const action of uploads.keys()) errors.push({ path: action.path, error: UNVERIFIED_UPLOAD });
+        return missing;
+      }
+    }
+
+    await transfer.executeWithConcurrency([...uploads].map(([action, metadata]) => async () => {
+      const path = remotePathOf(action);
+      const object = listed.get(path);
+      if (!metadata.etag || object?.etag !== metadata.etag || object.size !== metadata.size) {
+        try {
+          const head = await withRetry(() => transfer.headFile(path), RETRY('upload verification', path));
+          if (!head && !object) {
+            missing.set(action, metadata);
+            return;
+          }
+          if (!head || !this.matchesUpload(head, metadata)) throw new Error(UNVERIFIED_UPLOAD);
+        } catch (error) {
+          logger.warn(`Could not verify the new upload for ${action.path}:`, error);
+          errors.push({ path: action.path, error: UNVERIFIED_UPLOAD });
+          return;
+        }
+      }
+      recordUpload(action, metadata);
+    }), 3);
+    return missing;
+  }
+
+  private matchesUpload(head: { size: number; remoteMtime: number; etag: string; uploadId?: string }, metadata: UploadVerification): boolean {
+    return head.size === metadata.size && head.remoteMtime === metadata.remoteMtime
+      && head.uploadId === metadata.uploadId && (!metadata.etag || head.etag === metadata.etag);
+  }
+
+  private async requireUploadedObject(path: string, metadata: UploadVerification): Promise<void> {
+    const head = await withRetry(() => this.requireTransfer().headFile(path), RETRY('upload verification', path));
+    if (!head || !this.matchesUpload(head, metadata)) throw new Error(UNVERIFIED_UPLOAD);
   }
 
   private async executeConflictResolutionsUnlocked(
@@ -780,13 +905,15 @@ export class SyncEngine {
         };
 
         if (choice === 'keep_local') {
-          const { localMtime, remoteMtime, size } = await this.uploadLocal(localPath, remotePath, async readMtime => {
+          const uploaded = await this.uploadLocal(localPath, remotePath, async readMtime => {
             if (keepNewer && (!matchesReviewedMtime(readMtime, resolution.localMtime) ||
                 !matchesReviewedMtime(await this.localMtime(localPath), resolution.localMtime))) {
               throw new ChangedSinceAnalysis('local file changed again; resolve it on the next sync');
             }
             await ensureRemoteUnchanged();
           });
+          await this.requireUploadedObject(remotePath, uploaded);
+          const { localMtime, remoteMtime, size } = uploaded;
           metadataManager.updateFileMetadata(path, { localMtime, remoteMtime, syncedAt: Date.now(), size, hash: '' });
           result.uploaded++;
         } else if (choice === 'keep_remote') {
@@ -816,14 +943,17 @@ export class SyncEngine {
           const conflictLocalPath = this.generateConflictCopyPath(localPath);
           const conflictPath = canonicalPath(conflictLocalPath);
           const copyLocalMtime = await this.writeLocal(conflictLocalPath, content, fileMtime);
-          await withRetry(() => transferManager.upload(conflictPath, content, copyLocalMtime), RETRY('upload', conflictPath));
+          const receipt = await withRetry(() => transferManager.upload(conflictPath, content, copyLocalMtime), RETRY('upload', conflictPath));
+          await this.requireUploadedObject(conflictPath, { remoteMtime: copyLocalMtime, size: content.byteLength, ...receipt });
           metadataManager.updateFileMetadata(conflictPath, {
             localMtime: copyLocalMtime, remoteMtime: copyLocalMtime, syncedAt: Date.now(), size: content.byteLength, hash: '',
           });
           result.conflictCopies++;
 
           const uploaded = await this.uploadLocal(localPath, remotePath, ensureRemoteUnchanged);
-          metadataManager.updateFileMetadata(path, { ...uploaded, syncedAt: Date.now(), hash: '' });
+          await this.requireUploadedObject(remotePath, uploaded);
+          const { localMtime, remoteMtime: uploadedMtime, size } = uploaded;
+          metadataManager.updateFileMetadata(path, { localMtime, remoteMtime: uploadedMtime, size, syncedAt: Date.now(), hash: '' });
           result.uploaded++;
         }
       } catch (error: any) {

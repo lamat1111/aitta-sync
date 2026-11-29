@@ -85,6 +85,10 @@ export type ContentMatch = boolean | 'too-large';
 /** Remembers comparisons across analyses, keyed by path + size + both mtimes. */
 export type ContentCompareCache = Map<string, ContentMatch>;
 
+export type AnalysisProgress =
+  | { stage: 'local' | 'remote' | 'contents' | 'plan' | 'recovery' | 'finish' }
+  | { stage: 'timestamps'; done: number; total: number };
+
 export class SyncAnalysisStopped extends Error {}
 
 export class SyncAnalyzer {
@@ -97,10 +101,15 @@ export class SyncAnalyzer {
     private shouldStop: () => boolean = () => false,
   ) {}
 
-  async analyze(awaitingIndex = new Map<string, string>()): Promise<SyncPlan> {
+  async analyze(
+    awaitingIndex = new Map<string, string>(),
+    onProgress?: (progress: AnalysisProgress) => void,
+  ): Promise<SyncPlan> {
     this.checkRunning();
+    onProgress?.({ stage: 'local' });
     const { files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders } = await this.gatherLocalFiles();
     this.checkRunning();
+    onProgress?.({ stage: 'remote' });
     const { files: remoteFiles, duplicates: remoteDuplicates } = await this.gatherRemoteFiles();
     this.checkRunning();
     const syncState = this.metadataManager.getState();
@@ -117,7 +126,7 @@ export class SyncAnalyzer {
     const pathsNeedingRemoteMtime = new Set([...allPaths].filter(
       p => remoteFiles.has(p) && (localFiles.has(p) || syncState.files[p] !== undefined)
     ));
-    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime], remoteFiles);
+    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime], remoteFiles, onProgress);
     this.checkRunning();
 
     // After an interrupted sync, both versions can match even though both
@@ -126,13 +135,15 @@ export class SyncAnalyzer {
       const local = localFiles.get(p), remote = remoteFiles.get(p), r = remoteMtimes.get(p);
       if (!local || !remote || r === undefined || local.size !== remote.size || duplicateNames.has(p)) return false;
       const previous = syncState.files[p];
-      if (!previous) return !mtimesEqual(local.mtime, r);
+      if (!previous) return true;
       return previous.pendingRestoreMtime === undefined
         && !mtimesEqual(local.mtime, previous.localMtime) && !mtimesEqual(r, previous.remoteMtime);
     });
+    if (contentChecks.length) onProgress?.({ stage: 'contents' });
     const sameContent = await this.compareContents(contentChecks, localFiles, remoteFiles, remoteMtimes);
     this.checkRunning();
 
+    onProgress?.({ stage: 'plan' });
     const plan: SyncPlan = {
       uploads: [],
       downloads: [],
@@ -352,8 +363,15 @@ export class SyncAnalyzer {
     return { files: remoteFiles, duplicates };
   }
 
-  private async getRemoteMtimes(paths: string[], remoteFiles: Map<string, RemoteFileInfo>): Promise<Map<string, number>> {
+  private async getRemoteMtimes(
+    paths: string[],
+    remoteFiles: Map<string, RemoteFileInfo>,
+    onProgress?: (progress: AnalysisProgress) => void,
+  ): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
+    const total = paths.length;
+    let done = 0;
+    if (total) onProgress?.({ stage: 'timestamps', done, total });
     const tasks = paths.map(path => async () => {
       if (this.shouldStop()) return;
       try {
@@ -362,6 +380,8 @@ export class SyncAnalyzer {
         if (result) mtimes.set(path, result.remoteMtime);
       } catch (error) {
         logger.warn(`Failed to get remote mtime for ${path}:`, error);
+      } finally {
+        onProgress?.({ stage: 'timestamps', done: ++done, total });
       }
     });
     await this.transferManager.executeWithConcurrency(tasks, 3);
@@ -391,17 +411,17 @@ export class SyncAnalyzer {
       if (!local && remote) {
         return { ...base, type: 'download', size: remote.size, reason: 'new remote file' };
       }
-      // Both exist, no history. Same size and mtime, or identical bytes: in sync.
+      // Both exist, no history. Only matching bytes establish a shared version.
       // Anything else could be unsynced edits on either side: ask, never overwrite.
       const sameSize = local!.size === remote!.size;
-      if ((sameSize && mtimesEqual(localMtime!, remoteMtime!)) || sameContent === true) {
+      if (sameContent === true) {
         return { ...base, type: 'unchanged', size: local!.size, reason: 'identical on both sides (no prior sync)', untracked: true };
       }
       if (sameSize && sameContent === undefined) {
         return { ...base, type: 'unchanged', size: local!.size, reason: 'skipped: could not compare contents, will retry next sync' };
       }
       if (sameContent === 'too-large') {
-        return { ...base, type: 'conflict', size: local!.size, reason: 'on both sides with different timestamps, too large to compare, no sync history' };
+        return { ...base, type: 'conflict', size: local!.size, reason: 'on both sides and too large to compare, no sync history' };
       }
       return { ...base, type: 'conflict', size: local!.size, reason: 'different versions on both sides and no sync history' };
     }
@@ -420,7 +440,7 @@ export class SyncAnalyzer {
       if (localChanged) {
         return { ...base, type: 'upload', size: local.size, reason: 'deleted on another device, but edited here: re-uploading' };
       }
-      return { ...base, type: 'delete_local', reason: 'deleted on another device' };
+      return { ...base, type: 'delete_local', reason: 'missing from QStorage since the last sync' };
     }
 
     // Both exist: three-way comparison.

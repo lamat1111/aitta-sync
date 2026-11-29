@@ -1,4 +1,4 @@
-export type AutoPauseReason = 'conflicts' | 'mass-deletion';
+export type AutoPauseReason = 'conflicts' | 'mass-deletion' | 'remote-missing';
 export type SyncActivity = 'checking' | 'syncing' | 'pausing' | 'stopping';
 
 export interface SyncStatusHistory {
@@ -19,6 +19,7 @@ export function syncStatusLabel(
   if (!configured) return 'Not configured';
   if (history?.pauseReason === 'conflicts') return 'Auto-sync paused: conflicts need review';
   if (history?.pauseReason === 'mass-deletion') return 'Auto-sync paused: many deletions need review';
+  if (history?.pauseReason === 'remote-missing') return 'Auto-sync paused: files missing from QStorage need review';
   if (activity === 'checking') return 'Checking vault and QStorage…';
   if (activity === 'pausing') return 'Pausing…';
   if (activity === 'stopping') return 'Stopping…';

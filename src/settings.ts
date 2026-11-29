@@ -64,6 +64,18 @@ export class AittaSettingTab extends PluginSettingTab {
       const { descEl } = this.statusRow;
       descEl.empty();
       descEl.createDiv({ cls: 'qstorage-status-label', text: status.label });
+      if (status.progress && status.progress.total > 0) {
+        const { done, total } = status.progress;
+        const progress = descEl.createEl('progress', { cls: 'aitta-sync-progress', attr: { 'aria-label': 'Sync progress' } });
+        progress.max = total;
+        progress.value = done;
+        descEl.createDiv({ text: `${done} of ${total} files processed` });
+      } else if (status.autoSyncRunning) {
+        descEl.createEl('progress', { cls: 'aitta-sync-progress', attr: { 'aria-label': 'Sync progress' } });
+      }
+      if (!status.busy && status.lastAutoOutcome) {
+        descEl.createDiv({ text: `Last auto-sync: ${status.lastAutoOutcome}` });
+      }
       descEl.createDiv({
         text: status.lastCheckedAt
           ? `Last successful check: ${new Date(status.lastCheckedAt).toLocaleString()}`
@@ -84,7 +96,7 @@ export class AittaSettingTab extends PluginSettingTab {
       this.pauseRow.settingEl.hidden = status.review;
       const paused = this.plugin.settings.autoSyncPaused;
       this.pauseRow.setName(paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync');
-      this.pauseButton.setButtonText(paused ? 'Resume' : 'Pause');
+      this.pauseButton.setButtonText(paused ? 'Resume' : 'Pause').setDisabled(paused && status.autoSyncRunning);
     }
   }
 

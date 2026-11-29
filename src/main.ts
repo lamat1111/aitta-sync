@@ -14,6 +14,8 @@ import type { LastSyncInfo } from './diagnostics';
 import { CredentialStorage } from './credential-storage';
 
 const REINIT_DELAY_MS = 1000;
+const SYNC_DRAIN = Symbol.for('aitta-sync.drain');
+type VaultWithDrain = Plugin['app']['vault'] & { [SYNC_DRAIN]?: Promise<void> };
 
 export default class AittaPlugin extends Plugin {
   settings!: AittaSettings;
@@ -27,9 +29,11 @@ export default class AittaPlugin extends Plugin {
   private manualPreview: SyncPreviewModal | null = null;
   private manualActivity?: SyncActivity;
   private autoSyncRunning = false;
+  private autoProgress?: { done: number; total: number };
   private syncError?: string;
   private saveChain: Promise<void> = Promise.resolve();
   private credentials!: CredentialStorage;
+  private unloaded = false;
 
   private reinitTimer: ReturnType<typeof setTimeout> | null = null;
   private reinitChain: Promise<void> = Promise.resolve();
@@ -40,6 +44,7 @@ export default class AittaPlugin extends Plugin {
   }
 
   async onload() {
+    await (this.app.vault as VaultWithDrain)[SYNC_DRAIN];
     await this.loadSettings();
     this.settingTab = new AittaSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
@@ -55,13 +60,18 @@ export default class AittaPlugin extends Plugin {
       this,
       () => this.syncEngine,
       (status, engine, detail) => {
+        if (this.unloaded) return;
         this.autoSyncRunning = status === 'syncing';
+        this.autoProgress = undefined;
+        if (status === 'syncing' || status === 'stopped') this.syncError = detail;
         if (status === 'synced') this.markSuccessfulCheck(false, engine);
         if (status === 'error' && this.matchesCurrentTarget(engine.getTarget())) this.syncError = detail;
         this.refreshSyncStatus();
       },
       (reason, engine, fullyChecked) => {
+        if (this.unloaded) return;
         this.autoSyncRunning = false;
+        this.autoProgress = undefined;
         const target = engine.getTarget();
         this.updateHistory({
           ...target, ...this.historyFor(target),
@@ -75,7 +85,13 @@ export default class AittaPlugin extends Plugin {
         this.persistSyncStatus();
         this.refreshSyncStatus();
       },
-      summary => this.recordSync('auto', summary)
+      summary => this.recordSync('auto', summary),
+      (done, total) => {
+        if (this.unloaded) return;
+        if (this.autoProgress?.done === done && this.autoProgress.total === total) return;
+        this.autoProgress = { done, total };
+        this.refreshSyncStatus();
+      },
     );
     this.refreshSyncStatus();
     this.autoSyncManager.setPollInterval(this.settings.pullIntervalMinutes);
@@ -104,13 +120,24 @@ export default class AittaPlugin extends Plugin {
   }
 
   onunload() {
+    this.unloaded = true;
     if (this.reinitTimer) clearTimeout(this.reinitTimer);
     const preview = this.manualPreview;
     this.manualPreview = null;
     preview?.close();
     this.autoSyncManager?.destroy();
     this.statusBar?.destroy();
-    this.syncEngine?.destroy();
+    this.drainEngine(this.syncEngine);
+  }
+
+  private drainEngine(engine: SyncEngine | null): void {
+    if (!engine) return;
+    const vault = this.app.vault as VaultWithDrain;
+    const drain = engine.stop();
+    vault[SYNC_DRAIN] = drain;
+    void drain.finally(() => {
+      if (vault[SYNC_DRAIN] === drain) delete vault[SYNC_DRAIN];
+    });
   }
 
   async loadSettings() {
@@ -170,6 +197,7 @@ export default class AittaPlugin extends Plugin {
   }
 
   private async doReinitialize(): Promise<void> {
+    if (this.unloaded) return;
     const oldEngine = this.syncEngine;
     const oldPrefix = oldEngine ? oldEngine.getPrefix() : null;
 
@@ -179,6 +207,7 @@ export default class AittaPlugin extends Plugin {
       await oldEngine.runExclusive(async () => undefined);
       oldEngine.destroy();
     }
+    if (this.unloaded) return;
     this.syncEngine = null;
     this.syncError = undefined;
 
@@ -205,6 +234,10 @@ export default class AittaPlugin extends Plugin {
 
     const engine = new SyncEngine(this);
     await engine.initialize();
+    if (this.unloaded) {
+      engine.destroy();
+      return;
+    }
     this.syncEngine = engine;
     this.configureAutoSync();
     this.refreshSyncStatus();
@@ -233,7 +266,13 @@ export default class AittaPlugin extends Plugin {
   getSyncStatus() {
     const configured = this.isConfigured();
     const history = configured ? this.historyFor(this.currentTarget()) : undefined;
-    const activity = this.manualActivity ?? (this.autoSyncRunning ? 'syncing' : undefined);
+    const paused = this.settings.autoSyncPaused;
+    let activity = this.manualActivity;
+    if (this.autoSyncRunning) {
+      if (!this.settings.autoSyncEnabled) activity = 'stopping';
+      else if (paused) activity = 'pausing';
+      else activity = this.autoProgress ? 'syncing' : 'checking';
+    }
     const error = configured ? this.syncError : undefined;
     return {
       label: syncStatusLabel(configured, history, this.settings.autoSyncEnabled && this.settings.autoSyncPaused, activity, error),
@@ -241,6 +280,9 @@ export default class AittaPlugin extends Plugin {
       lastCheckedAt: history?.lastCheckedAt,
       busy: Boolean(activity),
       error,
+      progress: this.autoProgress,
+      autoSyncRunning: this.autoSyncRunning,
+      lastAutoOutcome: this.lastSync?.trigger === 'auto' ? this.lastSync.summary : undefined,
     };
   }
 

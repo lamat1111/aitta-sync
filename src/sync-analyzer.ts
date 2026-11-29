@@ -85,18 +85,24 @@ export type ContentMatch = boolean | 'too-large';
 /** Remembers comparisons across analyses, keyed by path + size + both mtimes. */
 export type ContentCompareCache = Map<string, ContentMatch>;
 
+export class SyncAnalysisStopped extends Error {}
+
 export class SyncAnalyzer {
   constructor(
     private vault: Vault,
     private transferManager: FileTransferManager,
     private metadataManager: SyncMetadataManager,
     private exclusionEngine: ExclusionEngine,
-    private compareCache: ContentCompareCache = new Map()
+    private compareCache: ContentCompareCache = new Map(),
+    private shouldStop: () => boolean = () => false,
   ) {}
 
-  async analyze(): Promise<SyncPlan> {
+  async analyze(awaitingIndex = new Map<string, string>()): Promise<SyncPlan> {
+    this.checkRunning();
     const { files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders } = await this.gatherLocalFiles();
+    this.checkRunning();
     const { files: remoteFiles, duplicates: remoteDuplicates } = await this.gatherRemoteFiles();
+    this.checkRunning();
     const syncState = this.metadataManager.getState();
     const duplicateNames = new Set([...localDuplicates, ...remoteDuplicates]);
 
@@ -112,14 +118,20 @@ export class SyncAnalyzer {
       p => remoteFiles.has(p) && (localFiles.has(p) || syncState.files[p] !== undefined)
     ));
     const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime], remoteFiles);
+    this.checkRunning();
 
-    // No history, both sides present, same size, different mtimes: compare bytes.
+    // After an interrupted sync, both versions can match even though both
+    // timestamps differ from the last saved state.
     const contentChecks = [...allPaths].filter(p => {
       const local = localFiles.get(p), remote = remoteFiles.get(p), r = remoteMtimes.get(p);
-      return !syncState.files[p] && local !== undefined && remote !== undefined && r !== undefined
-        && local.size === remote.size && !mtimesEqual(local.mtime, r);
+      if (!local || !remote || r === undefined || local.size !== remote.size || duplicateNames.has(p)) return false;
+      const previous = syncState.files[p];
+      if (!previous) return !mtimesEqual(local.mtime, r);
+      return previous.pendingRestoreMtime === undefined
+        && !mtimesEqual(local.mtime, previous.localMtime) && !mtimesEqual(r, previous.remoteMtime);
     });
     const sameContent = await this.compareContents(contentChecks, localFiles, remoteFiles, remoteMtimes);
+    this.checkRunning();
 
     const plan: SyncPlan = {
       uploads: [],
@@ -139,6 +151,7 @@ export class SyncAnalyzer {
     };
 
     for (const path of allPaths) {
+      this.checkRunning();
       // Two names that differ only in Unicode form: acting on either could
       // overwrite or delete the other. Leave both alone until one is renamed.
       if (duplicateNames.has(path)) {
@@ -156,6 +169,23 @@ export class SyncAnalyzer {
       const local = localFiles.get(path) ?? null;
       const remote = remoteFiles.get(path) ?? null;
       const metadata = syncState.files[path];
+
+      // Obsidian may still be indexing a file moved out of staging. Check the
+      // filesystem before using absence from the index as evidence of deletion.
+      if (local) awaitingIndex.delete(path);
+      if (!local && (metadata || awaitingIndex.has(path))) {
+        const indexedPath = awaitingIndex.get(path) ?? folders.resolveNewFile(path);
+        try {
+          if (await this.vault.adapter.exists(indexedPath)) {
+            plan.unreadable.push(path);
+            continue;
+          }
+          awaitingIndex.delete(path);
+        } catch {
+          plan.unreadable.push(path);
+          continue;
+        }
+      }
 
       if (!local && !remote) {
         plan.staleMetadata.push(path);
@@ -211,6 +241,10 @@ export class SyncAnalyzer {
     return plan;
   }
 
+  private checkRunning(): void {
+    if (this.shouldStop()) throw new SyncAnalysisStopped();
+  }
+
   private async isCloudPlaceholder(localPath: string): Promise<boolean> {
     try {
       return await this.vault.adapter.exists(icloudPlaceholderPath(localPath));
@@ -232,6 +266,7 @@ export class SyncAnalyzer {
     const duplicates = new Set<string>();
     const folders = new FolderNames();
     for (const file of this.vault.getFiles()) {
+      this.checkRunning();
       if (this.exclusionEngine.isExcluded(file.path)) continue;
       folders.addFile(file.path);
       const canonical = canonicalPath(file.path);
@@ -268,6 +303,7 @@ export class SyncAnalyzer {
   ): Promise<Map<string, ContentMatch>> {
     const result = new Map<string, ContentMatch>();
     const tasks = paths.map(path => async () => {
+      if (this.shouldStop()) return;
       const local = localFiles.get(path)!;
       const key = `${path}|${local.size}|${local.mtime}|${remoteMtimes.get(path)}`;
       const cached = this.compareCache.get(key);
@@ -299,7 +335,7 @@ export class SyncAnalyzer {
   private async gatherRemoteFiles(): Promise<{ files: Map<string, RemoteFileInfo>; duplicates: Set<string> }> {
     const remoteFiles = new Map<string, RemoteFileInfo>();
     const duplicates = new Set<string>();
-    const files = await withRetry(() => this.transferManager.listRemoteFiles());
+    const files = await withRetry(() => this.transferManager.listRemoteFiles(undefined, this.shouldStop));
     for (const file of files) {
       const key = file.key;
       // Skip folder markers (created by some S3 consoles) and the legacy backup.
@@ -319,6 +355,7 @@ export class SyncAnalyzer {
   private async getRemoteMtimes(paths: string[], remoteFiles: Map<string, RemoteFileInfo>): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
     const tasks = paths.map(path => async () => {
+      if (this.shouldStop()) return;
       try {
         const key = remoteFiles.get(path)!.key;
         const result = await withRetry(() => this.transferManager.headFile(key));
@@ -388,6 +425,9 @@ export class SyncAnalyzer {
 
     // Both exist: three-way comparison.
     if (localChanged && remoteChanged) {
+      if (sameContent === true) {
+        return { ...base, type: 'unchanged', size: local!.size, reason: 'identical changes on both sides', untracked: true };
+      }
       return { ...base, type: 'conflict', size: local!.size, reason: 'both local and remote changed since last sync' };
     }
     if (localChanged) {

@@ -262,3 +262,7 @@
   width: auto;
   fill: currentColor;
 }
+.aitta-sync-progress {
+  width: 100%;
+  accent-color: var(--interactive-accent);
+}

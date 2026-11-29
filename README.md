@@ -58,9 +58,10 @@ For agent-assisted setup, point your agent to the [QStorage setup skill](skills/
 
 ## Sync and recover files
 
-- **Sync status** shows the last successful check, any reason auto-sync paused, and the current bucket and prefix. On desktop, click the status bar item to open the same settings.
+- **Sync status** shows when Aitta is checking, how many files auto-sync has processed, and the last result. On desktop, click the status bar item to open the same settings.
 - The preview lists uploads, downloads, conflicts, and removals. It shows removal counts separately for QStorage and the current device and explains where copies can be recovered. Choose **Apply sync**, or **Resolve conflicts** when two versions need review. **Keep both** is the initial choice for each conflict.
 - **Enable Auto-Sync** is off by default. When enabled, it checks on startup, on file changes, and on the configured interval. It pauses for conflicts or many deletions. Choose **Review sync** to see a fresh preview.
+- To stop before closing Obsidian, click **Pause** and wait for **Auto-sync paused**. Active file operations finish and their results are saved. **Resume** checks the vault again. If an interrupted overwrite leaves uncertain contents, Aitta keeps both copies and reports the recovery path in the diagnostic report.
 - Obsidian's **Deleted files** setting controls how removals on this device are handled. QStorage can keep remote removals for 30 days (the default) or indefinitely, or skip keeping a copy. Use the same retention setting on devices sharing a bucket and prefix.
 - To recover a copy kept in QStorage, open the command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and choose the deletion date. If the original path is occupied, the plugin asks before restoring under a different name.
 - If a manual sync runs into problems, use **Retry** to recheck the preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.

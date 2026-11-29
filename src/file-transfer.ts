@@ -405,7 +405,7 @@ export class FileTransferManager {
    * List remote files with pagination support.
    * Returns relative vault paths (bucket prefix stripped).
    */
-  async listRemoteFiles(prefix?: string): Promise<RemoteFileInfo[]> {
+  async listRemoteFiles(prefix?: string, shouldStop?: () => boolean): Promise<RemoteFileInfo[]> {
     const client = this.getClient();
     const files: RemoteFileInfo[] = [];
     let continuationToken: string | undefined;
@@ -416,6 +416,7 @@ export class FileTransferManager {
       : this.bucketPrefix;
 
     do {
+      if (shouldStop?.()) break;
       const command = new ListObjectsV2Command({
         Bucket: this.bucketName,
         Prefix: fullPrefix,

@@ -8,6 +8,7 @@ The symbol is an *aitta*, the Finnish farm storehouse, drawn as five rows of log
 |----------|-----|
 | Logo on a light background | `svg/aitta-wordmark.svg` |
 | Logo on a dark background | `svg/aitta-wordmark-dark-bg.svg` |
+| Logo with the tagline ("Private sync for your notes.") | `svg/aitta-lockup-tagline.svg` or `-dark-bg.svg` |
 | Logo in one color (print, stamps, single-color places) | `svg/aitta-wordmark-black.svg`, `-white.svg` or `-punamulta.svg` |
 | Small square spaces (icons, avatars, buttons) | `svg/aitta-symbol.svg` (or `-dark-bg`, `-black`, `-white`) |
 | Avatar, favicon, app tile with its own background | `svg/aitta-app-icon.svg` |
@@ -18,7 +19,9 @@ PNG sizes:
 
 - Symbols: 32 to 1024 px square (`-32` ... `-1024`). The square includes a small margin around the mark.
 - App icon: 32 (favicon), 180 (Apple touch icon), 192, 512, 1024.
-- Wordmarks: named by height (`-h48` ... `-h384`). The width follows from the height.
+- Wordmarks and tagline lockups: named by height (`-h48` ... `-h384`). The width follows from the height.
+
+The tagline is set in Schibsted Grotesk Medium, sized so it is exactly as wide as the wordmark, one log row below it.
 
 All PNGs except the app icon and the social preview have transparent backgrounds.
 

@@ -37,7 +37,10 @@ data.json
 install-local.ps1
 install-local.sh
 
+# Keep local agent files private and share repository skills.
+/.agents/*
+!/.agents/skills/
+
 # Custom
-.agents
 .claude
 Dockerfile

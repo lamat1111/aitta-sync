@@ -101,7 +101,9 @@ export default class QStorageSyncPlugin extends Plugin {
 
   onunload() {
     if (this.reinitTimer) clearTimeout(this.reinitTimer);
-    this.manualPreview?.close();
+    const preview = this.manualPreview;
+    this.manualPreview = null;
+    preview?.close();
     this.autoSyncManager?.destroy();
     this.statusBar?.destroy();
     this.syncEngine?.destroy();
@@ -293,10 +295,11 @@ export default class QStorageSyncPlugin extends Plugin {
     this.refreshSyncStatus();
   }
 
-  previewClosed(preview: SyncPreviewModal): void {
+  previewClosed(preview: SyncPreviewModal, retry = false): void {
     if (preview !== this.manualPreview) return;
     this.manualPreview = null;
     this.setManualActivity();
+    if (retry) void this.triggerSync();
   }
 
   /** Open the sync preview modal. */

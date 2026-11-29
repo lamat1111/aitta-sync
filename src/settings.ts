@@ -43,6 +43,7 @@ export class AittaSettingTab extends PluginSettingTab {
   private syncButton?: ButtonComponent;
   private pauseRow?: Setting;
   private pauseButton?: ButtonComponent;
+  private credentialDraft?: Pick<AittaSettings, 'accessKeyId' | 'secretAccessKey'>;
 
   constructor(app: App, plugin: AittaPlugin) {
     super(app, plugin);
@@ -50,6 +51,7 @@ export class AittaSettingTab extends PluginSettingTab {
   }
 
   hide(): void {
+    this.credentialDraft = undefined;
     this.statusRow = this.pauseRow = undefined;
     this.syncButton = this.pauseButton = undefined;
     // Apply connection changes the user typed but did not leave the field for.
@@ -130,20 +132,19 @@ export class AittaSettingTab extends PluginSettingTab {
       .setDesc('Endpoint https://qstorage.quilibrium.com, region q-world-1')
       .setHeading();
 
-    // Access Key ID
+    const draft = this.credentialDraft ??= {
+      accessKeyId: this.plugin.settings.accessKeyId,
+      secretAccessKey: this.plugin.settings.secretAccessKey,
+    };
+
     new Setting(containerEl)
       .setName('Access Key ID')
       .setDesc('Your QStorage Access Key ID')
       .addText((text) =>
         text
           .setPlaceholder('Enter your Access Key ID')
-          .setValue(this.plugin.settings.accessKeyId)
-          .onChange(async (value) => {
-            this.plugin.settings.accessKeyId = value;
-            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
-            await this.plugin.saveSettings();
-          })
-          .then((t) => this.bindConnectionField(t.inputEl))
+          .setValue(draft.accessKeyId)
+          .onChange(value => { draft.accessKeyId = value; })
       );
 
     // Secret Access Key
@@ -153,16 +154,26 @@ export class AittaSettingTab extends PluginSettingTab {
       .addText((text) => {
         text
           .setPlaceholder('Enter your Secret Access Key')
-          .setValue(this.plugin.settings.secretAccessKey)
-          .onChange(async (value) => {
-            this.plugin.settings.secretAccessKey = value;
-            this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
-            await this.plugin.saveSettings();
-          });
-        this.bindConnectionField(text.inputEl);
+          .setValue(draft.secretAccessKey)
+          .onChange(value => { draft.secretAccessKey = value; });
         // Mask the password field
         text.inputEl.type = 'password';
       });
+
+    const saveKeysRow = new Setting(containerEl)
+      .setDesc(this.plugin.credentialStorageMessage)
+      .addButton(button => button.setButtonText('Save keys').onClick(async () => {
+        try {
+          this.plugin.saveCredentials(draft.accessKeyId, draft.secretAccessKey);
+        } catch {
+          new Notice('Aitta could not save the QStorage keys. Try again.');
+          return;
+        }
+        saveKeysRow.setDesc(this.plugin.credentialStorageMessage);
+        this.plugin.scheduleReinitialize();
+        await this.plugin.flushReinitialize();
+        new Notice('Aitta is using the keys you entered. Obsidian manages saving them to this device.');
+      }));
 
     // Bucket Name
     new Setting(containerEl)
@@ -218,6 +229,11 @@ export class AittaSettingTab extends PluginSettingTab {
         .setButtonText('Test Connection')
         .onClick(async () => {
           // Validate required fields
+          if (draft.accessKeyId !== this.plugin.settings.accessKeyId ||
+              draft.secretAccessKey !== this.plugin.settings.secretAccessKey) {
+            new Notice('Choose Save keys before testing the connection.');
+            return;
+          }
           if (!this.plugin.settings.accessKeyId || !this.plugin.settings.secretAccessKey || !this.plugin.settings.bucketName) {
             new Notice('Please fill in Access Key ID, Secret Access Key, and Bucket Name');
             return;

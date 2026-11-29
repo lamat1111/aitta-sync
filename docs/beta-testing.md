@@ -8,7 +8,7 @@ You need two devices that sync the same bucket and prefix, for example your phon
 
 ## Before you start
 
-1. Follow the [beta installation instructions](../README.md#install-the-beta) on both devices. Enter the same Access Key, Secret Key, Bucket and Bucket Prefix (for example `beta-test/`).
+1. Follow the [beta installation instructions](../README.md#install-the-beta) on both devices. Enter the same Access Key and Secret Key, choose **Save keys**, then enter the same Bucket and Bucket Prefix (for example `beta-test/`).
 2. Press **Test Connection** on both. It must say the bucket is readable and writable.
 3. Note your device model, operating system version and Obsidian version (Settings, About).
 
@@ -33,7 +33,7 @@ You need two devices that sync the same bucket and prefix, for example your phon
 2. Read it before posting. Your keys, bucket name and bucket prefix are removed, but **file names from the log are included**. Edit out any you do not want to share.
 3. Open an issue with: the check number, what you did, what happened, what you expected, and the report.
 
-Please also report a pass: "all checks passed on iPhone 13, iOS 17.5, Obsidian 1.7.3" is just as useful.
+Please also report a pass: "all checks passed on iPhone 13, iOS 17.5, Obsidian 1.11.5" is just as useful.
 
 ---
 

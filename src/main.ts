@@ -11,6 +11,7 @@ import { normalizeBucketPrefix } from './qstorage-client';
 import { logger } from './logger';
 import { syncStatusLabel, type SyncActivity, type SyncStatusHistory } from './sync-status';
 import type { LastSyncInfo } from './diagnostics';
+import { CredentialStorage } from './credential-storage';
 
 const REINIT_DELAY_MS = 1000;
 
@@ -28,6 +29,7 @@ export default class AittaPlugin extends Plugin {
   private autoSyncRunning = false;
   private syncError?: string;
   private saveChain: Promise<void> = Promise.resolve();
+  private credentials!: CredentialStorage;
 
   private reinitTimer: ReturnType<typeof setTimeout> | null = null;
   private reinitChain: Promise<void> = Promise.resolve();
@@ -113,10 +115,26 @@ export default class AittaPlugin extends Plugin {
 
   async loadSettings() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    this.credentials = new CredentialStorage(this.app);
+    await this.credentials.load(this.settings, data => this.saveData(data));
+  }
+
+  get credentialStorageMessage(): string {
+    if (this.credentials.migrationPending) {
+      return 'Restart Obsidian completely to finish moving your saved keys out of the vault.';
+    }
+    if (this.credentials.readFailed) {
+      return 'Aitta could not read your saved keys. Restart Obsidian to retry, or enter and save the keys again.';
+    }
+    return 'Save your keys in Obsidian on this device.';
+  }
+
+  saveCredentials(accessKeyId: string, secretAccessKey: string): void {
+    this.credentials.change(this.settings, { accessKeyId, secretAccessKey });
   }
 
   async saveSettings() {
-    const saving = this.saveChain.then(() => this.saveData(this.settings));
+    const saving = this.saveChain.then(() => this.saveData(this.credentials.settingsData(this.settings)));
     this.saveChain = saving.catch(() => {});
     await saving;
   }

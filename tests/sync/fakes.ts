@@ -4,7 +4,9 @@
  * real thing: a vault write stamps mtime = "now" unless the platform honours
  * the mtime option, and S3 sets LastModified on every put.
  */
+import { TFile, TFolder } from 'obsidian';
 import { SyncEngine } from '../../src/sync-engine';
+import type { RemoteTrashRetention } from '../../src/settings';
 
 export const clock = { now: 1_700_000_000_000 };
 export const tick = (ms = 60_000) => { clock.now += ms; };
@@ -30,11 +32,26 @@ export class FakeS3 {
   putDown = false;
   /** Every command name sent, in order. */
   log: string[] = [];
+  /** Override a listing to simulate pagination or an incorrect provider response. */
+  onList?: (prefix: string, token?: string) => { Contents: object[]; NextContinuationToken?: string } | undefined;
+  /** Observe a delete or inject a failure before it takes effect. */
+  onDelete?: (key: string) => void | Promise<void>;
+  /** Simulate another device editing during a copy. */
+  onCopy?: (source: string, destination: string) => void;
   private uploads = new Map<string, { key: string; meta: Record<string, string>; parts: Map<number, Uint8Array> }>();
 
   /** Put an object the way another tool would: no x-amz-meta-mtime. */
   putForeign(key: string, text: string) {
     this.objects.set(key, { body: new TextEncoder().encode(text), meta: {}, lastModified: new Date(clock.now) });
+  }
+
+  trashCopies(prefix: string, path: string): string[] {
+    const trashPrefix = `${prefix}.trash/`;
+    return [...this.objects.keys()].filter(key => {
+      if (!key.startsWith(trashPrefix)) return false;
+      const relative = key.slice(trashPrefix.length);
+      return relative.slice(relative.indexOf('/') + 1) === path;
+    });
   }
 
   text(key: string): string | undefined {
@@ -62,6 +79,7 @@ export class FakeS3 {
         return {
           Metadata: o.meta,
           LastModified: o.lastModified,
+          ETag: Buffer.from(o.body).toString('base64'),
           Body: {
             transformToByteArray: async () => o.body.slice(),
             transformToString: async () => new TextDecoder().decode(o.body),
@@ -77,6 +95,7 @@ export class FakeS3 {
         return { Metadata: o.meta, LastModified: o.lastModified, ContentLength: o.body.byteLength, ETag: '"x"' };
       }
       case 'DeleteObjectCommand':
+        await this.onDelete?.(i.Key);
         this.objects.delete(i.Key);
         return {};
       case 'CreateMultipartUploadCommand': {
@@ -115,16 +134,20 @@ export class FakeS3 {
         if (!o) throw notFound('NoSuchKey');
         const meta = i.MetadataDirective === 'REPLACE' ? { ...(i.Metadata || {}) } : { ...o.meta };
         this.objects.set(i.Key, { body: o.body.slice(), meta, lastModified: new Date(clock.now) });
+        this.onCopy?.(key, i.Key);
         return {};
       }
       case 'ListObjectsV2Command':
         if (this.listDown) {
           throw Object.assign(new Error('Network error: offline'), { name: 'NetworkError' });
         }
-        return {
+        return this.onList?.(i.Prefix, i.ContinuationToken) ?? {
           Contents: [...this.objects.entries()]
             .filter(([k]) => k.startsWith(i.Prefix || ''))
-            .map(([k, o]) => ({ Key: k, Size: o.body.byteLength, LastModified: o.lastModified })),
+            .map(([k, o]) => ({
+              Key: k, Size: o.body.byteLength, LastModified: o.lastModified,
+              ETag: Buffer.from(o.body).toString('base64'),
+            })),
         };
     }
     throw new Error('FakeS3: unsupported ' + name);
@@ -140,11 +163,29 @@ export class FakeS3 {
  * - 'decompose': like 'insensitive', but new names are stored as NFD
  *   (HFS+, and what iOS can report for files that came from a Mac)
  */
+export type TrashOption = 'none' | 'local' | 'system';
+
 export type NameMode = 'exact' | 'insensitive' | 'decompose';
 
 export class FakeVault {
   files = new Map<string, { data: Uint8Array; mtime: number }>();
   configDir = '.obsidian';
+  trashOption: TrashOption = 'local';
+  systemTrash = new Map<string, { data: Uint8Array; mtime: number }>();
+  trashCalls: Array<{ path: string; option: TrashOption }> = [];
+
+  getConfig(key: string) {
+    return key === 'trashOption' ? this.trashOption : undefined;
+  }
+
+  fileManager = {
+    trashFile: async (file: { path: string }) => {
+      const option = this.trashOption;
+      this.trashCalls.push({ path: file.path, option });
+      if (option === 'none') await this.delete(file, true);
+      else await this.trash(file, option === 'system');
+    },
+  };
   /** Paths whose stat() returns null, e.g. a cloud placeholder or a file mid-rename. */
   unstatable = new Set<string>();
   /** iCloud evicted files: stat reports the real size, reading returns nothing. */
@@ -194,19 +235,44 @@ export class FakeVault {
   getFiles() {
     return [...this.files.keys()].filter(p => !p.split('/').some(s => s.startsWith('.'))).map(path => ({ path }));
   }
-  getAbstractFileByPath(path: string) {
-    return this.files.has(path) ? { path } : null;
+  getAllLoadedFiles() {
+    return [
+      ...this.getFiles().map(({ path }) => Object.assign(new TFile(), { path })),
+      ...[...this.allFolders()].map(path => Object.assign(new TFolder(), { path })),
+    ];
   }
-  async trash(file: { path: string }, _system: boolean) {
+  async createFolder(path: string) {
+    if (await this.adapter.exists(path)) throw new Error('Folder already exists: ' + path);
+    await this.adapter.mkdir(path);
+  }
+  async createBinary(path: string, content: ArrayBuffer, options?: { mtime?: number }) {
+    if (await this.adapter.exists(path)) throw new Error('File already exists: ' + path);
+    await this.adapter.writeBinary(path, content, options);
+  }
+  getAbstractFileByPath(path: string) {
+    if (this.files.has(path)) return Object.assign(new TFile(), { path });
+    return this.allFolders().has(path) ? { path } : null;
+  }
+  async delete(file: { path: string }, _force: boolean) {
+    for (const path of this.files.keys()) {
+      if (path === file.path || path.startsWith(file.path + '/')) this.remove(path);
+    }
+  }
+
+  async trash(file: { path: string }, system: boolean) {
     const f = this.files.get(file.path)!;
     this.files.delete(file.path);
-    this.files.set(`.trash/${file.path}`, f);
+    if (system) this.systemTrash.set(file.path, f);
+    else this.files.set(`.trash/${file.path}`, f);
   }
 
   adapter = {
     stat: async (p: string) => {
       const key = this.resolve(p);
-      if (key === undefined || this.unstatable.has(key)) return null;
+      if (key === undefined) {
+        return await this.adapter.exists(p) ? { type: 'folder', mtime: 0, ctime: 0, size: 0 } : null;
+      }
+      if (this.unstatable.has(key)) return null;
       const f = this.files.get(key)!;
       return { type: 'file', mtime: f.mtime, ctime: f.mtime, size: f.data.byteLength };
     },
@@ -236,11 +302,6 @@ export class FakeVault {
     write: async (p: string, s: string) => {
       this.files.set(p, { data: new TextEncoder().encode(s), mtime: clock.now });
     },
-    trashLocal: async (p: string) => {
-      const key = this.resolve(p);
-      const f = key === undefined ? undefined : this.files.get(key);
-      if (f) { this.files.delete(key!); this.files.set(`.trash/${key}`, f); }
-    },
   };
 
   /** The user saves a note (new names follow the file system's name mode). */
@@ -266,6 +327,7 @@ export interface DeviceOptions {
   prefix?: string;
   bucket?: string;
   excludePatterns?: string;
+  remoteTrashRetention?: RemoteTrashRetention;
 }
 
 export async function makeDevice(s3: FakeS3, vault: FakeVault, opts: DeviceOptions = {}) {
@@ -275,8 +337,9 @@ export async function makeDevice(s3: FakeS3, vault: FakeVault, opts: DeviceOptio
       bucketName: opts.bucket ?? 'bucket',
       bucketPrefix: opts.prefix ?? 'vault/',
       excludePatterns: opts.excludePatterns ?? '',
+      remoteTrashRetention: opts.remoteTrashRetention,
     },
-    app: { vault },
+    app: { vault, fileManager: vault.fileManager },
     manifest: { id: 'obsidian-qstorage-sync', dir: '.obsidian/plugins/obsidian-qstorage-sync' },
   };
   const engine = new SyncEngine(plugin, () => s3 as any);

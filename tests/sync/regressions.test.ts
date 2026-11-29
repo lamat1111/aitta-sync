@@ -27,6 +27,113 @@ async function conflictSetup() {
   return { s3, va, vb, A, B, plan };
 }
 
+test('Keep the QStorage version skips a local edit made during the download', async () => {
+  const { s3, vb, B, plan } = await conflictSetup();
+  const { path, localMtime, remoteMtime } = plan.conflicts[0];
+  s3.onGet = key => {
+    if (key !== 'vault/c.md') return;
+    tick(5_000);
+    vb.edit('c.md', 'late local edit');
+  };
+  const result = await B.executeConflictResolutions([{ path, localMtime: localMtime!, remoteMtime: remoteMtime!, choice: 'keep_remote' }]);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(vb.text('c.md'), 'late local edit');
+});
+
+test('Keep both skips a remote edit made during the download', async () => {
+  const { s3, B, plan } = await conflictSetup();
+  const { path, localMtime, remoteMtime } = plan.conflicts[0];
+  s3.onGet = key => {
+    if (key !== 'vault/c.md') return;
+    tick(5_000);
+    s3.putForeign(key, 'late remote edit');
+  };
+  const result = await B.executeConflictResolutions([{ path, localMtime: localMtime!, remoteMtime: remoteMtime!, choice: 'keep_both' }]);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(s3.text('vault/c.md'), 'late remote edit');
+});
+
+test('Keep newer needs two known, distinct timestamps', async () => {
+  const { s3, vb, B, plan } = await conflictSetup();
+  const { path, localMtime } = plan.conflicts[0];
+  const originalLocal = vb.text('c.md');
+  const originalRemote = s3.text('vault/c.md');
+  const result = await B.executeConflictResolutions([{ path, localMtime: localMtime!, remoteMtime: localMtime!, choice: 'keep_newer' }]);
+  assert.match(result.skipped[0]?.reason ?? '', /no known newer version/);
+  assert.equal(vb.text('c.md'), originalLocal);
+  assert.equal(s3.text('vault/c.md'), originalRemote);
+});
+
+test('Keep newer skips if the selected remote version becomes older during the download', async () => {
+  const { s3, vb, B, plan } = await conflictSetup();
+  const { path, localMtime, remoteMtime } = plan.conflicts[0];
+  assert.ok(remoteMtime! > localMtime!);
+  const localContent = vb.text(path);
+  s3.onGet = key => {
+    if (key !== 'vault/c.md') return;
+    s3.putForeign(key, 'older remote replacement');
+    s3.objects.get(key)!.meta.mtime = String(localMtime! - 5_000);
+  };
+  const result = await B.executeConflictResolutions([{ path, localMtime: localMtime!, remoteMtime: remoteMtime!, choice: 'keep_newer' }]);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(vb.text(path), localContent);
+});
+
+test('Keep newer rechecks timestamp order even inside the regular sync tolerance', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  const engine = await makeDevice(s3, vault);
+  const path = 'c.md';
+  vault.edit(path, 'local copy');
+  const { mtime } = (await vault.adapter.stat(path))!;
+  const key = 'vault/' + path;
+  s3.putForeign(key, 'reviewed remote version');
+  s3.objects.get(key)!.meta.mtime = String(mtime + 100);
+  const preview = await engine.analyze();
+  assert.equal(preview.conflicts.length, 1);
+
+  s3.putForeign(key, 'now older remote replacement');
+  s3.objects.get(key)!.meta.mtime = String(mtime - 100);
+  const { conflictResult } = await engine.executePreviewed(preview, [{
+    path, choice: 'keep_newer', localMtime: mtime, remoteMtime: mtime + 100,
+  }]);
+  assert.equal(conflictResult?.downloaded, 0);
+  assert.equal(conflictResult?.skipped.length, 1);
+  assert.equal(vault.text(path), 'local copy');
+  assert.equal(s3.text(key), 'now older remote replacement');
+});
+
+test('manual apply reports changes discovered after the preview as skipped', async () => {
+  const vault = new FakeVault();
+  const s3 = new FakeS3();
+  const engine = await makeDevice(s3, vault);
+  vault.edit('reviewed.md', 'reviewed');
+  const preview = await engine.analyze();
+  vault.edit('new.md', 'new change');
+  const { result } = await engine.executePreviewed(preview, null);
+  assert.deepEqual(result.skipped.map(item => item.path), ['new.md']);
+  assert.equal(s3.text('vault/reviewed.md'), 'reviewed');
+  assert.equal(s3.text('vault/new.md'), undefined);
+});
+
+test('a preview cannot approve removals that need a new mass-deletion confirmation', async () => {
+  const vault = new FakeVault();
+  const s3 = new FakeS3();
+  const engine = await makeDevice(s3, vault);
+  vault.edit('keep.md', 'kept until after preview');
+  vault.edit('remove.md', 'planned deletion');
+  await sync(engine);
+  vault.remove('remove.md');
+  const preview = await engine.analyze();
+  assert.equal(preview.deletions.length, 1);
+  assert.equal(preview.massDeletion, false);
+  vault.remove('keep.md');
+  const { result } = await engine.executePreviewed(preview, null);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.skipped.map(item => item.path).sort(), ['keep.md', 'remove.md']);
+  assert.equal(s3.text('vault/remove.md'), 'planned deletion');
+});
+
 for (const choice of ['keep_local', 'keep_remote', 'keep_newer'] as const) {
   test(`conflict resolution ${choice}: one version wins everywhere, and the next sync is clean`, async () => {
     const { s3, va, vb, A, B, plan } = await conflictSetup();
@@ -160,7 +267,7 @@ test('if the recovery copy cannot be made, the remote file is not deleted', asyn
 
   s3.copyDown = false;
   assert.equal((await sync(A)).result.deleted, 1, 'retried on the next sync');
-  assert.equal(s3.text('vault/.trash/d.md'), 'precious');
+  assert.equal(s3.text(s3.trashCopies('vault/', 'd.md')[0]), 'precious');
 });
 
 test('a failed upload keeps the old sync state, so it is retried on the next sync', async () => {

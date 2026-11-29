@@ -13,8 +13,65 @@
 }
 
 /* Sync Preview Modal Styles */
-.qstorage-sync-preview {
-  padding: 1em;
+.qstorage-sync-preview,
+.qstorage-conflict-modal {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.qstorage-sync-preview > h2,
+.qstorage-conflict-modal > h2 {
+  flex: none;
+}
+
+.qstorage-sync-scroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+.qstorage-status-bar {
+  cursor: pointer;
+}
+
+.qstorage-sync-status button[hidden],
+.setting-item.qstorage-sync-pause[hidden] {
+  display: none;
+}
+
+.qstorage-sync-status .setting-item-info,
+.qstorage-sync-file-path,
+.qstorage-conflict-path,
+.qstorage-sync-summary {
+  overflow-wrap: anywhere;
+}
+
+.qstorage-status-label {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.qstorage-sync-removals {
+  padding: 0.75em;
+  border: 1px solid var(--background-modifier-border);
+  border-inline-start: 3px solid var(--text-error);
+  border-radius: var(--radius-s);
+}
+
+.qstorage-sync-removals h3 {
+  margin-top: 0;
+}
+
+.qstorage-sync-removals strong {
+  display: block;
+}
+
+.qstorage-sync-removals p {
+  margin: 0.25em 0 0.75em;
+}
+
+.qstorage-sync-removals p:last-child {
+  margin-bottom: 0;
 }
 
 .qstorage-sync-loading {
@@ -107,16 +164,27 @@
 
 .qstorage-sync-buttons {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5em;
-  margin-top: 1.5em;
-  padding-top: 1em;
+  margin-top: 0.75em;
+  padding-top: 0.75em;
   border-top: 1px solid var(--background-modifier-border);
 }
 
-/* Conflict Resolution Modal Styles */
-.qstorage-conflict-modal {
-  padding: 1em;
+.is-mobile .qstorage-sync-buttons button,
+.is-mobile .qstorage-sync-status button,
+.is-mobile .qstorage-sync-section summary {
+  min-height: 44px;
+}
+
+.is-mobile .qstorage-conflict-card .setting-item-control {
+  min-width: 0;
+}
+
+.qstorage-conflict-card select {
+  max-width: 100%;
 }
 
 .qstorage-conflict-description {

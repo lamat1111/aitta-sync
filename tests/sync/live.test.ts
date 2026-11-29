@@ -135,7 +135,10 @@ test('live: QStorage round trip with the real sync engine', async (t) => {
     va.remove('100% sure.md');
     await step();
     assert.equal((await run(A)).result.deleted, 1);
-    const trashed = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: `${prefix}.trash/100% sure.md` }));
+    const copies = await listKeys(`${prefix}.trash/`);
+    assert.equal(copies.length, 1);
+    assert.ok(copies[0].endsWith('/100% sure.md'));
+    const trashed = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: copies[0] }));
     assert.ok(trashed.ContentLength === 'percent'.length, 'recoverable copy kept in the bucket .trash/');
     const b = await run(B);
     assert.equal(b.result.trashedLocally, 1);

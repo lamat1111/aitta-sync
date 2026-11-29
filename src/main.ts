@@ -1,11 +1,14 @@
-import { Plugin, Notice } from 'obsidian';
+import { Plugin, Notice, Platform } from 'obsidian';
 import { QStorageSyncSettings, DEFAULT_SETTINGS, QStorageSyncSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
 import { SyncPreviewModal } from './sync-preview-modal';
+import { openTrashRecovery } from './restore-trash-modal';
+import { RESTORE_COMMAND } from './restore-trash';
 import { SyncStatusBar } from './status-bar';
 import { AutoSyncManager } from './auto-sync';
 import { normalizeBucketPrefix } from './qstorage-client';
 import { logger } from './logger';
+import { syncStatusLabel, type SyncActivity, type SyncStatusHistory } from './sync-status';
 import type { LastSyncInfo } from './diagnostics';
 
 const REINIT_DELAY_MS = 1000;
@@ -18,6 +21,13 @@ export default class QStorageSyncPlugin extends Plugin {
   /** Shown in the diagnostic report. In memory only: resets when Obsidian restarts. */
   lastSync: LastSyncInfo | null = null;
 
+  private settingTab: QStorageSyncSettingTab | null = null;
+  private manualPreview: SyncPreviewModal | null = null;
+  private manualActivity?: SyncActivity;
+  private autoSyncRunning = false;
+  private syncError?: string;
+  private saveChain: Promise<void> = Promise.resolve();
+
   private reinitTimer: ReturnType<typeof setTimeout> | null = null;
   private reinitChain: Promise<void> = Promise.resolve();
 
@@ -28,28 +38,59 @@ export default class QStorageSyncPlugin extends Plugin {
 
   async onload() {
     await this.loadSettings();
-    this.addSettingTab(new QStorageSyncSettingTab(this.app, this));
+    this.settingTab = new QStorageSyncSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
-    this.statusBar = new SyncStatusBar(this, () => {
-      (this.app as any).setting.open();
-      (this.app as any).setting.openTabById(this.manifest.id);
-    });
-    this.statusBar.setStatus(this.isConfigured() ? 'synced' : 'not-configured');
+    if (Platform.isDesktopApp) {
+      this.statusBar = new SyncStatusBar(this, () => {
+        (this.app as any).setting.open();
+        (this.app as any).setting.openTabById(this.manifest.id);
+      });
+    }
 
     this.autoSyncManager = new AutoSyncManager(
       this,
       () => this.syncEngine,
-      this.statusBar,
-      () => {
-        // Not persisted: after a restart auto-sync re-analyzes and pauses
-        // again if the conflict or mass deletion is still there.
+      (status, engine, detail) => {
+        this.autoSyncRunning = status === 'syncing';
+        if (status === 'synced') this.markSuccessfulCheck(false, engine);
+        if (status === 'error' && this.matchesCurrentTarget(engine.getTarget())) this.syncError = detail;
+        this.refreshSyncStatus();
+      },
+      (reason, engine, fullyChecked) => {
+        this.autoSyncRunning = false;
+        const target = engine.getTarget();
+        this.updateHistory({
+          ...target, ...this.historyFor(target),
+          ...(fullyChecked ? { lastCheckedAt: Date.now(), changesPending: true } : {}),
+          pauseReason: reason,
+        });
+        if (this.matchesCurrentTarget(target)) {
+          this.syncError = undefined;
+          this.configureAutoSync();
+        }
+        this.persistSyncStatus();
+        this.refreshSyncStatus();
       },
       summary => this.recordSync('auto', summary)
     );
+    this.refreshSyncStatus();
     this.autoSyncManager.setPollInterval(this.settings.pullIntervalMinutes);
 
     this.addRibbonIcon('refresh-cw', 'QStorage Sync', () => this.triggerSync()); // MSYN-01
     this.addCommand({ id: 'sync-now', name: 'Sync Now', callback: () => this.triggerSync() });
+    this.addCommand({ id: 'restore-deleted-file', name: RESTORE_COMMAND, callback: async () => {
+      await this.flushReinitialize();
+      const engine = this.syncEngine;
+      if (!engine) {
+        new Notice(this.isConfigured() ? 'QStorage Sync is still starting, try again in a moment' : 'Configure QStorage credentials first');
+        return;
+      }
+      await openTrashRecovery(this.app, engine, async () => {
+        await this.flushReinitialize();
+        return this.syncEngine === engine;
+      });
+    } });
 
     // Start syncing only after the vault index is loaded: before that, the
     // vault fires a 'create' event per file and getFiles() can be incomplete.
@@ -60,6 +101,7 @@ export default class QStorageSyncPlugin extends Plugin {
 
   onunload() {
     if (this.reinitTimer) clearTimeout(this.reinitTimer);
+    this.manualPreview?.close();
     this.autoSyncManager?.destroy();
     this.statusBar?.destroy();
     this.syncEngine?.destroy();
@@ -70,16 +112,21 @@ export default class QStorageSyncPlugin extends Plugin {
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
+    const saving = this.saveChain.then(() => this.saveData(this.settings));
+    this.saveChain = saving.catch(() => {});
+    await saving;
   }
 
   /** Rebuild the engine shortly after the user stops typing in a connection field. */
   scheduleReinitialize(onDone?: () => void): void {
     if (this.reinitTimer) clearTimeout(this.reinitTimer);
+    this.autoSyncManager?.disable();
+    this.syncError = undefined;
     this.reinitTimer = setTimeout(() => {
       this.reinitTimer = null;
       void this.reinitializeSyncEngine().then(() => onDone?.());
     }, REINIT_DELAY_MS);
+    this.refreshSyncStatus();
   }
 
   /** Apply a pending reinitialization now (e.g. when the settings tab closes). */
@@ -94,7 +141,8 @@ export default class QStorageSyncPlugin extends Plugin {
   reinitializeSyncEngine(): Promise<void> {
     this.reinitChain = this.reinitChain.then(() => this.doReinitialize()).catch(error => {
       logger.error('Failed to initialize sync engine:', error);
-      this.statusBar?.setStatus('error', 'Initialization failed');
+      this.syncError = 'Initialization failed';
+      this.refreshSyncStatus();
     });
     return this.reinitChain;
   }
@@ -110,6 +158,7 @@ export default class QStorageSyncPlugin extends Plugin {
       oldEngine.destroy();
     }
     this.syncEngine = null;
+    this.syncError = undefined;
 
     // Normalize what was typed ("vault" -> "vault/").
     const newPrefix = normalizeBucketPrefix(this.settings.bucketPrefix);
@@ -125,60 +174,140 @@ export default class QStorageSyncPlugin extends Plugin {
       this.settings.previousBucketPrefix = '';
       settingsChanged = true;
     }
-    if (settingsChanged) await this.saveSettings();
+    if (settingsChanged) this.persistSyncStatus();
 
     if (!this.isConfigured()) {
-      this.statusBar?.setStatus('not-configured');
+      this.refreshSyncStatus();
       return;
     }
 
     const engine = new SyncEngine(this);
     await engine.initialize();
     this.syncEngine = engine;
-    this.statusBar?.setStatus('synced');
+    this.configureAutoSync();
+    this.refreshSyncStatus();
+  }
 
-    if (this.settings.autoSyncEnabled && this.autoSyncManager) {
-      if (this.settings.autoSyncPaused) {
-        // Keep an existing pause (and its reason) as is.
-        if (!this.autoSyncManager.isPaused()) this.autoSyncManager.pause();
-      } else if (this.autoSyncManager.isPaused()) {
-        this.autoSyncManager.resume();
-      }
-      this.autoSyncManager.enable();
-      if (this.autoSyncManager.isPaused()) this.statusBar?.setStatus('paused');
-    }
+  private currentTarget() {
+    return { bucket: this.settings.bucketName.trim(), prefix: normalizeBucketPrefix(this.settings.bucketPrefix) };
+  }
+
+  private matchesCurrentTarget(target?: { bucket: string; prefix: string }): boolean {
+    const current = this.currentTarget();
+    return target?.bucket === current.bucket && target.prefix === current.prefix;
+  }
+
+  private historyFor(target: { bucket: string; prefix: string }) {
+    return this.settings.syncStatusHistory?.find(history => history.bucket === target.bucket && history.prefix === target.prefix);
+  }
+
+  private updateHistory(history: SyncStatusHistory): void {
+    this.settings.syncStatusHistory = [
+      ...(this.settings.syncStatusHistory ?? []).filter(entry => entry.bucket !== history.bucket || entry.prefix !== history.prefix),
+      history,
+    ];
+  }
+
+  getSyncStatus() {
+    const configured = this.isConfigured();
+    const history = configured ? this.historyFor(this.currentTarget()) : undefined;
+    const activity = this.manualActivity ?? (this.autoSyncRunning ? 'syncing' : undefined);
+    const error = configured ? this.syncError : undefined;
+    return {
+      label: syncStatusLabel(configured, history, this.settings.autoSyncEnabled && this.settings.autoSyncPaused, activity, error),
+      review: Boolean(history?.pauseReason),
+      lastCheckedAt: history?.lastCheckedAt,
+      busy: Boolean(activity),
+      error,
+    };
+  }
+
+  private refreshSyncStatus(): void {
+    this.statusBar?.render(this.getSyncStatus());
+    this.settingTab?.refreshSyncStatus();
+  }
+
+  private persistSyncStatus(): void {
+    void this.saveSettings().catch(error => logger.error('Could not save sync settings:', error));
+  }
+
+  private configureAutoSync(): void {
+    const manager = this.autoSyncManager;
+    if (!manager) return;
+    const reason = this.historyFor(this.currentTarget())?.pauseReason;
+    if (reason || this.settings.autoSyncPaused) manager.pause(reason);
+    else if (manager.isPaused()) manager.resume();
+    if (this.settings.autoSyncEnabled && !this.reinitTimer && this.matchesCurrentTarget(this.syncEngine?.getTarget())) manager.enable();
+    else manager.disable();
+  }
+
+  async setAutoSyncEnabled(enabled: boolean): Promise<void> {
+    this.settings.autoSyncEnabled = enabled;
+    if (!enabled) this.settings.autoSyncPaused = false;
+    this.configureAutoSync();
+    this.refreshSyncStatus();
+    await this.saveSettings();
+  }
+
+  async setAutoSyncPaused(paused: boolean): Promise<void> {
+    this.settings.autoSyncPaused = paused;
+    this.configureAutoSync();
+    this.refreshSyncStatus();
+    await this.saveSettings();
   }
 
   recordSync(trigger: 'manual' | 'auto', summary: string): void {
     this.lastSync = { at: Date.now(), trigger, summary };
   }
 
-  /** After a successful manual sync, lift a pause that auto-sync imposed on itself. */
-  async onManualSyncSucceeded(): Promise<void> {
-    const manager = this.autoSyncManager;
-    if (manager && manager.getAutoPauseReason() !== null) {
-      manager.resume();
-      this.settings.autoSyncPaused = false;
-      await this.saveSettings();
-      new Notice('Auto-sync resumed');
+  markSuccessfulCheck(manual: boolean, engine = this.syncEngine, changesPending = false): void {
+    if (!engine) return;
+    const target = engine.getTarget();
+    const current = this.matchesCurrentTarget(target);
+    const previous = this.historyFor(target);
+    // Reviewing a pending plan does not clear a safety pause.
+    const clearPause = manual && !changesPending;
+    const resumed = clearPause && Boolean(previous?.pauseReason);
+    this.updateHistory({
+      ...target,
+      lastCheckedAt: Date.now(),
+      changesPending,
+      pauseReason: clearPause ? undefined : previous?.pauseReason,
+    });
+    if (current) this.syncError = undefined;
+    if (current && resumed) {
+      this.configureAutoSync();
+      if (!this.autoSyncManager?.isPaused() && this.settings.autoSyncEnabled) new Notice('Auto-sync resumed');
     }
+    this.persistSyncStatus();
+    this.refreshSyncStatus();
   }
 
-  updateSyncStatus(status: 'synced' | 'error', detail?: string): void {
-    if (status === 'synced') {
-      this.statusBar?.setStatus('synced', this.statusBar?.formatLastSyncTime(Date.now()) || '');
-    } else {
-      this.statusBar?.setStatus('error', detail);
-    }
+  setManualActivity(activity?: SyncActivity): void {
+    this.manualActivity = activity;
+    this.refreshSyncStatus();
+  }
+
+  reportSyncProblem(detail: string): void {
+    if (this.matchesCurrentTarget(this.syncEngine?.getTarget())) this.syncError = detail;
+    this.refreshSyncStatus();
+  }
+
+  previewClosed(preview: SyncPreviewModal): void {
+    if (preview !== this.manualPreview) return;
+    this.manualPreview = null;
+    this.setManualActivity();
   }
 
   /** Open the sync preview modal. */
   async triggerSync(): Promise<void> {
     await this.flushReinitialize();
+    if (this.manualPreview) return;
     if (!this.syncEngine) {
       new Notice(this.isConfigured() ? 'QStorage Sync is still starting, try again in a moment' : 'Configure QStorage credentials first');
       return;
     }
-    new SyncPreviewModal(this.app, this.syncEngine, this).open();
+    this.manualPreview = new SyncPreviewModal(this.app, this.syncEngine, this);
+    this.manualPreview.open();
   }
 }

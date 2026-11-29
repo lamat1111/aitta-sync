@@ -78,7 +78,7 @@ test('an iPhone that stores names as NFD and a PC that uses NFC share one key pe
   const del = await sync(PHONE); tick();
   assert.equal(del.result.deleted, 1);
   assert.deepEqual(keys(s3), []);
-  assert.equal(s3.text(`vault/.trash/${NOTE_NFC}`), 'edited on the phone');
+  assert.equal(s3.text(s3.trashCopies('vault/', NOTE_NFC)[0]), 'edited on the phone');
   assert.equal((await sync(PC)).result.trashedLocally, 1);
   assert.deepEqual(pc.notePaths(), []);
 });
@@ -478,11 +478,10 @@ test('auto-sync schedules a sync when the app returns to the foreground or the n
 
 test('auto-sync never stays on "Syncing" after a failed sync', async () => {
   const statuses: string[] = [];
-  const statusBar: any = { setStatus: (s: string) => statuses.push(s), getStatus: () => statuses[statuses.length - 1], formatLastSyncTime: () => 'at 0:00' };
   const failing: any = { syncAuto: async () => { throw Object.assign(new Error('Network error: no response after 60s'), { name: 'NetworkError' }); } };
   const plugin: any = { app: { vault: { on: () => ({}), offref: () => {} } } };
   const outcomes: string[] = [];
-  const manager = new AutoSyncManager(plugin, () => failing, statusBar, () => {}, s => outcomes.push(s));
+  const manager = new AutoSyncManager(plugin, () => failing, status => { statuses.push(status); }, () => {}, s => outcomes.push(s));
   (manager as any).enabled = true;
   await (manager as any).executeAutoSync();
   assert.deepEqual(statuses, ['syncing', 'error']);

@@ -786,15 +786,15 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 
 ### Data Encryption
 
-**QStorage encryption (protocol-level):**
-- Files encrypted at rest on QStorage servers
-- Encryption handled transparently by QStorage
-- Plugin sees plaintext (QStorage decrypts for authenticated users)
+**QStorage:**
+- QStorage is a decentralized, S3-compatible storage service with built-in encryption ([QStorage docs](https://docs.quilibrium.com/docs/category/qstorage/))
+- Files on the Quilibrium network are stored encrypted. Node operators cannot read them; only someone with your access keys can.
 
-**No additional client-side encryption in v1.0:**
-- Rely on QStorage's protocol-level encryption
-- Future versions may add optional E2E encryption
-- All traffic uses HTTPS (encrypted in transit)
+**What Aitta does:**
+- All traffic to QStorage uses HTTPS (encrypted in transit)
+- Aitta does **not** encrypt files before uploading them. Your notes leave your device as they are, and QStorage encrypts them.
+- Because your access keys are what unlock your files, protect them: see [Credential Storage](#credential-storage)
+- Optional encryption on your device, before upload, may come in a future version
 
 ### Data Privacy
 
@@ -810,8 +810,8 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 - Other Obsidian vaults
 
 **QStorage privacy:**
-- Decentralized storage (no single point of control)
-- Protocol-level encryption (encrypted at rest)
+- Decentralized storage built on the Quilibrium Network
+- Files stored encrypted: node operators cannot read them (see [Data Encryption](#data-encryption))
 - Private buckets (not publicly accessible)
 - You control your data (delete anytime)
 

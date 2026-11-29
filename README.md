@@ -7,10 +7,19 @@
 
 **Private sync for your notes.**
 
-Encrypted, decentralized sync for your Obsidian vault, on Quilibrium's S3-compatible QStorage. Review changes before applying them, or enable auto-sync after the first manual sync.
+Sync your Obsidian vault across devices on QStorage, Quilibrium's decentralized storage with built-in encryption. Review changes before applying them, or enable auto-sync after the first manual sync.
 
 > [!WARNING]
 > **Aitta Sync is in beta.** Sync can overwrite or delete files on your devices and in QStorage, and bugs can cause permanent data loss. Start with a disposable test vault and a dedicated, empty bucket or bucket prefix. If you test with copies of real notes, keep a separate backup outside the synced vault and bucket prefix.
+
+## Privacy and security
+
+- **Stored encrypted.** Files on the Quilibrium network are encrypted: node operators cannot read them, only someone with your access keys can.
+- **Encrypted by QStorage, not on your device.** Aitta sends your notes to QStorage over HTTPS, and QStorage encrypts them. Aitta adds no encryption of its own before upload.
+- **Your access keys are what unlock your files,** and they are saved unencrypted in `.obsidian/plugins/aitta-sync/data.json`, like most Obsidian plugin settings. Aitta never uploads that file, but other tools that copy your whole vault folder can: cloud folders, Git backups, shared copies of the vault. Use a QStorage key that can only reach your sync bucket, keep that file out of Git, and revoke the key in QConsole if it may have leaked.
+- **Stays on your device:** your keys, the sync history, and Obsidian's own settings (the `.obsidian` folder). The diagnostic report removes keys, bucket names and prefixes.
+
+More detail in the [user guide](docs/user-guide.md#security--privacy).
 
 ## Install the beta
 

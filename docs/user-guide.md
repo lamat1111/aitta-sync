@@ -43,12 +43,12 @@ Access plugin settings: **Settings → Aitta Sync**
 **Access Key ID** (required)
 - Your QStorage access key from QConsole
 - Format: Alphanumeric string
-- Security: Stored encrypted in Obsidian's data storage
+- Security: Saved unencrypted in the vault's plugin folder, see [Credential Storage](#credential-storage)
 
 **Secret Access Key** (required)
 - Your QStorage secret key from QConsole
 - Format: Long alphanumeric string
-- Security: Never logged or displayed in error messages
+- Security: Never logged or displayed in error messages. Saved unencrypted like the Access Key ID, see [Credential Storage](#credential-storage)
 
 **Bucket Name** (required)
 - Name of your QStorage bucket
@@ -767,15 +767,22 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 ### Credential Storage
 
 **How credentials are stored:**
-- Encrypted via Obsidian's data storage API
-- Stored in: `.obsidian/plugins/aitta-sync/data.json`
-- Never logged to console or error messages
-- Not included in sync operations
+- Saved **unencrypted** in `.obsidian/plugins/aitta-sync/data.json`, inside your vault folder. This is how Obsidian stores settings for almost every plugin: Obsidian does not encrypt plugin settings.
+- Never logged to the console, error messages or the diagnostic report
+- Never uploaded by Aitta: it does not sync the `.obsidian` folder
+
+**What someone with your keys could do:** read, change and delete everything in your bucket, and therefore on every device that syncs with it. If the key is not limited to one bucket, it may reach your other buckets too.
+
+**How keys can leak:** anyone who can open your vault folder can read `data.json`. The real risk is other tools that copy the whole vault folder, `.obsidian` included, without you noticing:
+- Cloud folders (iCloud Drive, Dropbox, OneDrive, Google Drive)
+- Git backups, for example the Obsidian Git plugin pushing to a public repository
+- A zipped copy of the vault sent to someone else
 
 **Best practices:**
-- Use dedicated QStorage credentials for Obsidian (not shared)
-- Rotate credentials periodically
-- Revoke old credentials in QConsole when changing devices
+- Create a QStorage key for Aitta that can only access the sync bucket, not your whole account
+- Keep `.obsidian/plugins/aitta-sync/data.json` out of Git (add it to `.gitignore`) and out of shared copies of the vault
+- If the keys might have leaked, revoke them in QConsole and enter new ones on each device
+- Revoke old credentials in QConsole when you stop using a device
 
 ### Data Encryption
 
@@ -794,11 +801,11 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **What gets synced:**
 - Your vault files (notes, attachments, etc.)
 - File metadata (modification times, sizes)
-- Sync state metadata (timestamps, file paths)
 
 **What does NOT get synced:**
 - Plugin credentials (local only)
-- Obsidian settings (unless you include them)
+- Sync state (each device keeps its own, see [Metadata Tracking](#metadata-tracking))
+- Obsidian settings, themes and plugins (the `.obsidian` folder)
 - System files or OS data
 - Other Obsidian vaults
 

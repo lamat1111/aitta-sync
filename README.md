@@ -60,6 +60,10 @@ npm test
 
 The production files are in `dist/`. Use `npm run dev` for rebuilds while editing, or `npx tsc --noEmit` for a type check. Run the production build before the offline test suite, which checks the generated mobile bundle.
 
+## About the name
+
+An *aitta* is a traditional Finnish farm storehouse. A sturdy place to store your notes and keep them in sync across devices. The logo depicts an *aitta* as a stack of logs that forms the letter A.
+
 ## License
 
 [AGPL-3.0](LICENSE).

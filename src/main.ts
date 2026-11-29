@@ -121,7 +121,7 @@ export default class AittaPlugin extends Plugin {
 
   get credentialStorageMessage(): string {
     if (this.credentials.migrationPending) {
-      return 'Restart Obsidian completely to finish moving your saved keys out of the vault.';
+      return 'Keys saved in Obsidian. Fully quit and reopen Obsidian once so Aitta can verify the keys and remove the old copy from this vault.';
     }
     if (this.credentials.readFailed) {
       return 'Aitta could not read your saved keys. Restart Obsidian to retry, or enter and save the keys again.';

@@ -1,14 +1,14 @@
 # Aitta beta test checklist
 
-Thank you for testing. This takes about 15 minutes. Please use a **test vault and a test bucket prefix**, not your real notes. Aitta keeps deleted notes recoverable (in the vault `.trash/` folder and under `<prefix>.trash/` in the bucket), but this is a beta.
+Thank you for testing. This takes about 15 minutes. **Beta bugs can cause permanent data loss.** Use a disposable test vault and a dedicated, empty bucket or bucket prefix. Keep a separate backup of any real notes you copy into the test vault.
 
 > **Renamed to Aitta (2026-11-29).** The plugin folder is now `.obsidian/plugins/aitta-sync/`. If you tested the earlier "QStorage Sync" build, disable and delete the old `obsidian-qstorage-sync` folder, install the new one, and enter your keys again. The first sync after that starts fresh: identical files are adopted, differing ones are shown as conflicts, nothing is overwritten.
 
-You need two devices that sync the same bucket and prefix, for example your phone and a computer. "Sync" below means the ribbon icon or the **Sync Now** command, then **Proceed**.
+You need two devices that sync the same bucket and prefix, for example your phone and a computer. To sync, choose **Sync Now**, review the preview, then choose **Apply sync** or **Resolve conflicts** if prompted.
 
 ## Before you start
 
-1. Install the beta build on both devices and enter the same Access Key, Secret Key, Bucket and Bucket Prefix (for example `beta-test/`).
+1. Follow the [beta installation instructions](../README.md#install-the-beta) on both devices. Enter the same Access Key, Secret Key, Bucket and Bucket Prefix (for example `beta-test/`).
 2. Press **Test Connection** on both. It must say the bucket is readable and writable.
 3. Note your device model, operating system version and Obsidian version (Settings, About).
 

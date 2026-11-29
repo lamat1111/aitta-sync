@@ -15,6 +15,7 @@ build/
 *.tsbuildinfo
 
 # Testing
+/.test-vaults/
 coverage/
 .nyc_output/
 

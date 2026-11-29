@@ -56,6 +56,7 @@ export class SyncPreviewModal extends Modal {
   private plan: SyncPlan | null = null;
   private isExecuting = false;
   private isOpen = false;
+  private retryOnClose = false;
   private deletionPolicy!: PreviewDeletionPolicy;
 
   constructor(app: App, private syncEngine: SyncEngine, private plugin: QStorageSyncPlugin) {
@@ -331,14 +332,17 @@ export class SyncPreviewModal extends Modal {
     buttons.createEl('button', { text: 'Copy diagnostic report' })
       .addEventListener('click', () => void copyDiagnosticReport(this.app, this.plugin));
     buttons.createEl('button', { text: 'Retry', cls: 'mod-cta' }).addEventListener('click', () => {
+      if (this.retryOnClose) return;
+      this.retryOnClose = true;
       this.close();
-      void this.plugin.triggerSync();
     });
   }
 
   onClose() {
     this.isOpen = false;
-    if (!this.isExecuting) this.plugin.previewClosed(this);
     this.contentEl.empty();
+    const retry = this.retryOnClose;
+    this.retryOnClose = false;
+    if (!this.isExecuting) this.plugin.previewClosed(this, retry);
   }
 }

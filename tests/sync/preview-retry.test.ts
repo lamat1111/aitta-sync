@@ -6,7 +6,6 @@ import { SyncPreviewModal } from '../../src/sync-preview-modal';
 import type { SyncEngine } from '../../src/sync-engine';
 
 test('Retry reopens the sync preview after Obsidian finishes closing the error modal',
-  { todo: 'Android 16: the old preview is still registered when Retry calls triggerSync' },
   async t => {
     const app = {} as App;
     const engine = {} as SyncEngine;

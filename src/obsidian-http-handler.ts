@@ -8,7 +8,12 @@
  * subject to CORS.
  */
 
-import { requestUrl } from 'obsidian';
+import { Platform, requestUrl } from 'obsidian';
+import { AndroidDownloadError } from './error-handler';
+
+// Shared across clients when settings rebuild the engine. A JS timeout cannot
+// release this slot while the Android bridge may still be buffering the body.
+let androidDownloadPending = false;
 
 // Minimal shapes of the SDK's HttpRequest / HttpResponse (duck-typed by the SDK).
 interface SdkHttpRequest {
@@ -108,22 +113,34 @@ export class ObsidianHttpHandler {
 
     const body = await toRequestBody(request.body);
     const bodyBytes = body === undefined ? 0 : typeof body === 'string' ? body.length : body.byteLength;
+    // The Android size preflight always sends object GETs with If-Match.
+    const androidDownload = Platform.isAndroidApp && request.method === 'GET'
+      && Object.keys(headers).some(name => name.toLowerCase() === 'if-match');
+    if (androidDownload && androidDownloadPending) {
+      throw new AndroidDownloadError('An earlier Android download is still in progress. Run sync again once it finishes.');
+    }
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     let result;
     try {
+      const nativeRequest = requestUrl({
+        url: buildUrl(request),
+        method: request.method,
+        headers,
+        // Content-Type is part of the signature. Without an explicit
+        // contentType, Obsidian mobile can send its own default for
+        // ArrayBuffer bodies, and the upload fails with SignatureDoesNotMatch.
+        contentType: contentTypeOf(headers),
+        body,
+        throw: false,
+      });
+      if (androidDownload) {
+        androidDownloadPending = true;
+        const release = () => { androidDownloadPending = false; };
+        void nativeRequest.then(release, release);
+      }
       result = await Promise.race([
-        requestUrl({
-          url: buildUrl(request),
-          method: request.method,
-          headers,
-          // Content-Type is part of the signature. Without an explicit
-          // contentType, Obsidian mobile can send its own default for
-          // ArrayBuffer bodies, and the upload fails with SignatureDoesNotMatch.
-          contentType: contentTypeOf(headers),
-          body,
-          throw: false,
-        }),
+        nativeRequest,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(networkError(`no response after ${Math.round(this.timeoutMs(bodyBytes) / 1000)}s`)), this.timeoutMs(bodyBytes));
           options.abortSignal?.addEventListener?.('abort', () =>

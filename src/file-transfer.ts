@@ -1,3 +1,5 @@
+import { Platform } from 'obsidian';
+import { AndroidDownloadError } from './error-handler';
 import {
   S3Client,
   PutObjectCommand,
@@ -232,14 +234,8 @@ export class FileTransferManager {
    * Download file from QStorage.
    * SYNC-06, SYNC-03: Downloads file and extracts mtime from metadata
    */
-  async downloadFile(vaultPath: string): Promise<DownloadResult> {
-    const client = this.getClient();
-    const command = new GetObjectCommand({
-      Bucket: this.bucketName,
-      Key: this.getS3Key(vaultPath),
-    });
-
-    const response = await client.send(command);
+  async downloadFile(vaultPath: string, listedSize?: number): Promise<DownloadResult> {
+    const response = await this.getObject(this.getS3Key(vaultPath), listedSize);
 
     if (!response.Body) {
       throw new Error(`No body returned for file: ${vaultPath}`);
@@ -263,6 +259,41 @@ export class FileTransferManager {
       lastModified: response.LastModified,
       etag: response.ETag,
     };
+  }
+
+  get downloadConcurrency(): number {
+    return Platform.isAndroidApp ? 1 : 3;
+  }
+
+  private async getObject(Key: string, listedSize?: number, checked?: { ContentLength?: number; ETag?: string }) {
+    const client = this.getClient();
+    const object = { Bucket: this.bucketName, Key };
+    if (!Platform.isAndroidApp) return client.send(new GetObjectCommand(object));
+
+    // requestUrl buffers the body in native memory before JavaScript can inspect it.
+    const limit = 20 * 1024 * 1024;
+    const limitMessage = 'File exceeds the 20 MiB Android download limit.';
+    if (listedSize !== undefined && listedSize > limit) {
+      throw new AndroidDownloadError(limitMessage);
+    }
+    const head = checked ?? await this.headObject(Key);
+    if (!head) throw Object.assign(new Error('File not found on remote.'), { name: 'NoSuchKey' });
+    const size = head.ContentLength;
+    if (size !== undefined && size > limit) {
+      throw new AndroidDownloadError(limitMessage);
+    }
+    if (size === undefined || !Number.isSafeInteger(size) || size < 0 || !head.ETag) {
+      throw new AndroidDownloadError('Could not verify the remote file size and identity for a safe Android download.');
+    }
+    // A replacement between HEAD and GET must not bypass the size check.
+    try {
+      return await client.send(new GetObjectCommand({ ...object, IfMatch: head.ETag }));
+    } catch (error: any) {
+      if (error.$metadata?.httpStatusCode === 412) {
+        throw new AndroidDownloadError('Remote file changed before the Android download. Run sync again.');
+      }
+      throw error;
+    }
   }
 
   /**
@@ -324,22 +355,18 @@ export class FileTransferManager {
    * SYNC-10: Retrieves mtime, size, and etag via HeadObject
    */
   async headFile(vaultPath: string): Promise<HeadResult | null> {
-    const client = this.getClient();
-    const command = new HeadObjectCommand({
-      Bucket: this.bucketName,
-      Key: this.getS3Key(vaultPath),
-    });
+    const response = await this.headObject(this.getS3Key(vaultPath));
+    if (!response) return null;
+    return {
+      remoteMtime: resolveRemoteMtime(response.Metadata, response.LastModified),
+      size: response.ContentLength || 0,
+      etag: response.ETag || '',
+    };
+  }
 
+  private async headObject(Key: string) {
     try {
-      const response = await client.send(command);
-
-      const remoteMtime = resolveRemoteMtime(response.Metadata, response.LastModified);
-
-      return {
-        remoteMtime,
-        size: response.ContentLength || 0,
-        etag: response.ETag || '',
-      };
+      return await this.getClient().send(new HeadObjectCommand({ Bucket: this.bucketName, Key }));
     } catch (error: any) {
       // Return null if file doesn't exist (404/NoSuchKey)
       if (
@@ -353,7 +380,7 @@ export class FileTransferManager {
       // "IOException Stream closed" (measured 2026-11-28, Obsidian 1.15.1).
       // Confirm absence with a listing before calling the file missing, so a
       // real network failure is never mistaken for "deleted".
-      if (error.name === 'NetworkError' && (await this.confirmedAbsent(vaultPath))) {
+      if (error.name === 'NetworkError' && (await this.confirmedAbsent(Key))) {
         return null;
       }
       throw error;
@@ -361,8 +388,7 @@ export class FileTransferManager {
   }
 
   /** True only if a listing succeeds and does not contain the key. */
-  private async confirmedAbsent(vaultPath: string): Promise<boolean> {
-    const key = this.getS3Key(vaultPath);
+  private async confirmedAbsent(key: string): Promise<boolean> {
     try {
       const response = await this.getClient().send(new ListObjectsV2Command({
         Bucket: this.bucketName,
@@ -452,7 +478,7 @@ export class FileTransferManager {
       return;
     }
 
-    const source = await client.send(new GetObjectCommand({ Bucket: this.bucketName, Key: sourceKey }));
+    const source = await this.getObject(sourceKey, undefined, head);
     if (!source.Body) {
       throw new Error(`No body returned for ${sourceKey}`);
     }

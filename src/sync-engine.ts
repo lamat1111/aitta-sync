@@ -401,7 +401,7 @@ export class SyncEngine {
         done++;
         onProgress?.(relativePath, done, total);
       });
-      await transferManager.executeWithConcurrency(tasks, 3);
+      await transferManager.executeWithConcurrency(tasks, transferManager.downloadConcurrency);
       return outcome;
     });
   }
@@ -627,7 +627,7 @@ export class SyncEngine {
     await transferManager.executeWithConcurrency(plan.downloads.map(action => guarded(action, async () => {
       const remotePath = remotePathOf(action), localPath = localPathOf(action);
       const { content, remoteMtime, fileMtime } = await withRetry(
-        () => transferManager.downloadFile(remotePath), RETRY('download', remotePath)
+        () => transferManager.downloadFile(remotePath, action.size), RETRY('download', remotePath)
       );
       if (!this.sameMtime(await this.localMtime(localPath), action.localMtime)) {
         throw new ChangedSinceAnalysis('local file changed during sync; will re-check next sync');
@@ -637,7 +637,7 @@ export class SyncEngine {
         localMtime, remoteMtime, syncedAt: Date.now(), size: content.byteLength, hash: '',
       });
       result.downloaded++;
-    })), 3);
+    })), transferManager.downloadConcurrency);
 
     // Remote deletions: only if the file is still gone locally and unchanged remotely.
     for (const action of plan.deletions) {

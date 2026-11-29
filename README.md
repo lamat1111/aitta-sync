@@ -80,6 +80,15 @@ npm test
 
 The production files are in `dist/`. Use `npm run dev` for rebuilds while editing, or `npx tsc --noEmit` for a type check. Run the production build before the offline test suite, which checks the generated mobile bundle.
 
+## Contributing
+
+Contributions are welcome: bug reports, ideas and pull requests.
+
+- **Report a bug:** open an issue. Say your platform (Windows, macOS, Linux, Android, iOS) and what you expected to happen. If you can, add the report from **Settings → Aitta Sync → Copy diagnostic report**. It hides your keys, but it lists file names, so check it before you post.
+- **Security problems:** don't open a public issue. Use GitHub's private vulnerability reporting on this repository.
+- **Pull requests:** run `npm run build` and `npm test` before you open one. If you change how sync works, add a test in `tests/sync/` and follow the sync safety rules in [AGENTS.md](AGENTS.md). CI runs the same checks on every pull request.
+- Never include access keys, bucket names or personal paths in issues, logs or screenshots.
+
 ## About the name
 
 An *aitta* is a traditional Finnish farm storehouse. A sturdy place to store your notes and keep them in sync across devices. The logo depicts an *aitta* as a stack of logs that forms the letter A.

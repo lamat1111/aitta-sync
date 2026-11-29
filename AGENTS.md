@@ -109,7 +109,7 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 - The `obsidian` module is external (provided by the host app at runtime). Never bundle it.
 - All S3 operations must use `forcePathStyle: true` (QStorage requirement).
 - CSS uses Obsidian CSS variables (e.g., `var(--text-muted)`, `var(--background-modifier-error)`). Never use hardcoded colors.
-- Comment references like `SYNC-01`, `META-04`, `EXCL-03`, `AUTO-05` correspond to requirement IDs from the PRD.
+- Comment references like `SYNC-01`, `META-04`, `EXCL-03`, `AUTO-05` are requirement IDs from the retired v1.0 planning docs (removed 2026-11-29, still in git history).
 - Hash computation in `FileMetadata` is deferred (always empty string `''` in v1).
 - This repo is meant to go public. Never commit the owner's real name, absolute user-profile paths, real account addresses, keys or device identifiers, including in fixtures, comments, logs and screenshots.
 

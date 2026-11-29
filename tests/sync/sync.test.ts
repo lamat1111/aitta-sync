@@ -331,7 +331,7 @@ test('remote deletions keep a recoverable copy under .trash/ in the bucket, whic
   va.remove('gone soon.md');
   await sync(A); tick();
   assert.equal(s3.text('vault/gone soon.md'), undefined);
-  assert.equal(s3.text('vault/.trash/gone soon.md'), 'keep me');
+  assert.equal(s3.text(s3.trashCopies('vault/', 'gone soon.md')[0]), 'keep me');
   await sync(B); tick();
   const fresh = new FakeVault();
   const C = await makeDevice(s3, fresh);

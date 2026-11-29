@@ -15,10 +15,9 @@
 import type { Plugin, EventRef } from 'obsidian';
 import { Notice } from 'obsidian';
 import type { SyncEngine } from './sync-engine';
-import type { SyncStatusBar } from './status-bar';
+import type { AutoPauseReason } from './sync-status';
+import { recoveryNotice } from './restore-trash';
 import { logger } from './logger';
-
-export type AutoPauseReason = 'conflicts' | 'mass-deletion';
 
 export class AutoSyncManager {
   private enabled = false;
@@ -43,8 +42,8 @@ export class AutoSyncManager {
   constructor(
     private plugin: Plugin,
     private getSyncEngine: () => SyncEngine | null,
-    private statusBar: SyncStatusBar | null,
-    private onAutoPaused: (reason: AutoPauseReason) => void,
+    private onStatus: ((status: 'syncing' | 'synced' | 'error', engine: SyncEngine, detail?: string) => void) | null,
+    private onAutoPaused: (reason: AutoPauseReason, engine: SyncEngine, fullyChecked: boolean) => void,
     private onOutcome: (summary: string) => void = () => {}
   ) {}
 
@@ -92,11 +91,10 @@ export class AutoSyncManager {
   }
 
   /** Pause by user request (PAUS-01, PAUS-02). */
-  pause(): void {
+  pause(reason: AutoPauseReason | null = null): void {
     this.paused = true;
-    this.autoPauseReason = null;
+    this.autoPauseReason = reason;
     this.clearTimers();
-    this.statusBar?.setStatus('paused');
     logger.info('Auto-sync paused');
   }
 
@@ -104,9 +102,6 @@ export class AutoSyncManager {
   resume(): void {
     this.paused = false;
     this.autoPauseReason = null;
-    if (this.statusBar?.getStatus() === 'paused') {
-      this.statusBar.setStatus('synced');
-    }
     logger.info('Auto-sync resumed');
   }
 
@@ -180,15 +175,16 @@ export class AutoSyncManager {
     this.debounceTimer = setTimeout(() => this.executeAutoSync(), this.DEBOUNCE_DELAY);
   }
 
-  private autoPause(reason: AutoPauseReason, message: string): void {
-    this.paused = true;
-    this.autoPauseReason = reason;
-    this.rerunRequested = false;
+  private autoPause(reason: AutoPauseReason, engine: SyncEngine, fullyChecked: boolean, message: string): void {
+    if (engine === this.getSyncEngine()) {
+      this.paused = true;
+      this.autoPauseReason = reason;
+      this.rerunRequested = false;
+    }
     new Notice(message, 10000);
     logger.warn(message);
     this.onOutcome(message);
-    this.statusBar?.setStatus('paused');
-    this.onAutoPaused(reason);
+    this.onAutoPaused(reason, engine, fullyChecked);
   }
 
   /** AUTO-05: analyze and execute without a preview. */
@@ -204,29 +200,28 @@ export class AutoSyncManager {
 
     this.isSyncing = true;
     try {
-      this.statusBar?.setStatus('syncing');
+      this.onStatus?.('syncing', syncEngine);
       const outcome = await syncEngine.syncAuto();
       const wasSkipFollowUp = this.inSkipFollowUp;
       this.inSkipFollowUp = false;
 
       if (outcome.kind === 'conflicts') {
-        this.autoPause('conflicts', 'Sync paused: conflicts detected. Open Sync Now to resolve.');
+        this.autoPause('conflicts', syncEngine, outcome.fullyChecked, 'Sync paused: conflicts detected. Choose Review sync in the plugin settings.');
         return;
       }
       if (outcome.kind === 'mass-deletion') {
         this.autoPause(
-          'mass-deletion',
-          `Sync paused: it would delete ${outcome.count} files. Open Sync Now to review before anything is deleted.`
+          'mass-deletion', syncEngine, outcome.fullyChecked,
+          `Sync paused: it would delete ${outcome.count} files. Choose Review sync in the plugin settings.`
         );
         return;
       }
 
-      const time = this.statusBar?.formatLastSyncTime(Date.now()) ?? '';
       if (outcome.kind === 'nothing') {
         this.onOutcome(outcome.unreadable.length > 0
           ? `nothing to sync, ${outcome.unreadable.length} could not be checked`
           : 'nothing to sync');
-        this.reportUnreadable(outcome.unreadable, time);
+        this.reportUnreadable(syncEngine, outcome.unreadable);
         return;
       }
 
@@ -235,13 +230,16 @@ export class AutoSyncManager {
       if (result.uploaded > 0) parts.push(`${result.uploaded} uploaded`);
       if (result.downloaded > 0) parts.push(`${result.downloaded} downloaded`);
       if (result.deleted > 0) parts.push(`${result.deleted} deleted remotely`);
-      if (result.trashedLocally > 0) parts.push(`${result.trashedLocally} moved to .trash`);
+      if (result.trashedLocally > 0) parts.push(`${result.trashedLocally} deleted on this device`);
       if (result.errors.length > 0) {
         // On mobile there is no console: name the first failure in the notice.
         const first = result.errors[0];
         parts.push(`${result.errors.length} failed (${first.path}: ${first.error})`);
       }
-      if (parts.length > 0) new Notice(`Auto-sync: ${parts.join(', ')}`, 3000); // AUTO-08
+      if (parts.length > 0) {
+        const recovery = recoveryNotice(result.retainedRemotely);
+        new Notice(`Auto-sync: ${parts.join(', ')}${recovery}`, recovery ? 10000 : 3000); // AUTO-08
+      }
       if (result.skipped.length > 0) parts.push(`${result.skipped.length} skipped`);
       if (result.unreadable.length > 0) parts.push(`${result.unreadable.length} could not be checked`);
       const summary = parts.join(', ') || 'no changes';
@@ -257,16 +255,18 @@ export class AutoSyncManager {
       }
 
       if (result.errors.length > 0) {
-        this.statusBar?.setStatus('error', `${result.errors.length} file${result.errors.length !== 1 ? 's' : ''} failed`);
+        this.onStatus?.('error', syncEngine, `${result.errors.length} file${result.errors.length !== 1 ? 's' : ''} failed`);
         for (const e of result.errors) logger.error(`${e.path}: ${e.error}`);
+      } else if (result.skipped.length > 0) {
+        this.onStatus?.('error', syncEngine, `${result.skipped.length} skipped. Run Sync Now to check again.`);
       } else {
-        this.reportUnreadable(result.unreadable, time);
+        this.reportUnreadable(syncEngine, result.unreadable);
       }
     } catch (error: any) {
       const errorMessage = error?.message || 'Unknown error';
       this.inSkipFollowUp = false;
       new Notice(`Auto-sync error: ${errorMessage}`, 5000);
-      this.statusBar?.setStatus('error', errorMessage.length > 30 ? errorMessage.substring(0, 30) + '...' : errorMessage);
+      this.onStatus?.('error', syncEngine, errorMessage);
       logger.error('Auto-sync error:', error);
       this.onOutcome(`failed: ${errorMessage}`);
     } finally {
@@ -279,13 +279,13 @@ export class AutoSyncManager {
   }
 
   /** Files that could not be checked must not read as "Synced". */
-  private reportUnreadable(unreadable: string[], time: string): void {
+  private reportUnreadable(syncEngine: SyncEngine, unreadable: string[]): void {
     if (unreadable.length === 0) {
-      this.statusBar?.setStatus('synced', time);
+      this.onStatus?.('synced', syncEngine);
       return;
     }
     for (const p of unreadable) logger.warn(`Could not check ${p}; will retry next sync`);
-    this.statusBar?.setStatus('error', `${unreadable.length} file${unreadable.length !== 1 ? 's' : ''} could not be checked`);
+    this.onStatus?.('error', syncEngine, `${unreadable.length} file${unreadable.length !== 1 ? 's' : ''} could not be checked`);
   }
 
   private clearTimers(): void {

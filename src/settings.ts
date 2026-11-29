@@ -1,9 +1,13 @@
-import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
+import { App, PluginSettingTab, Setting, Notice, type ButtonComponent } from 'obsidian';
 import type QStorageSyncPlugin from './main';
-import { testConnection } from './qstorage-client';
+import { normalizeBucketPrefix, testConnection } from './qstorage-client';
 import { ExclusionEngine } from './exclusion';
 import { logger } from './logger';
 import { copyDiagnosticReport } from './diagnostic-ui';
+
+import type { SyncStatusHistory } from './sync-status';
+
+export type RemoteTrashRetention = '30-days' | 'forever' | 'none';
 
 export interface QStorageSyncSettings {
   accessKeyId: string;
@@ -14,6 +18,8 @@ export interface QStorageSyncSettings {
   previousBucketPrefix: string;  // Tracks old prefix for migration
   autoSyncEnabled: boolean;
   autoSyncPaused: boolean;
+  syncStatusHistory?: SyncStatusHistory[];
+  remoteTrashRetention: RemoteTrashRetention;
   pullIntervalMinutes: number;  // 0 = only sync on local changes
 }
 
@@ -26,11 +32,16 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   previousBucketPrefix: '',
   autoSyncEnabled: false,
   autoSyncPaused: false,
+  remoteTrashRetention: '30-days',
   pullIntervalMinutes: 5,
 };
 
 export class QStorageSyncSettingTab extends PluginSettingTab {
   plugin: QStorageSyncPlugin;
+  private statusRow?: Setting;
+  private syncButton?: ButtonComponent;
+  private pauseRow?: Setting;
+  private pauseButton?: ButtonComponent;
 
   constructor(app: App, plugin: QStorageSyncPlugin) {
     super(app, plugin);
@@ -38,15 +49,45 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
   }
 
   hide(): void {
+    this.statusRow = this.pauseRow = undefined;
+    this.syncButton = this.pauseButton = undefined;
     // Apply connection changes the user typed but did not leave the field for.
     void this.plugin.flushReinitialize();
   }
 
+  refreshSyncStatus(): void {
+    const status = this.plugin.getSyncStatus();
+    if (this.statusRow && this.syncButton) {
+      const { descEl } = this.statusRow;
+      descEl.empty();
+      descEl.createDiv({ cls: 'qstorage-status-label', text: status.label });
+      descEl.createDiv({
+        text: status.lastCheckedAt
+          ? `Last successful check: ${new Date(status.lastCheckedAt).toLocaleString()}`
+          : 'No successful check yet',
+      });
+      if (status.error) descEl.createDiv({ text: status.error });
+      if (this.plugin.isConfigured()) {
+        const { bucketName, bucketPrefix } = this.plugin.settings;
+        descEl.createDiv({ text: `Bucket: ${bucketName.trim()}` });
+        descEl.createDiv({ text: `Prefix: ${normalizeBucketPrefix(bucketPrefix) || '(bucket root)'}` });
+        descEl.createDiv({ text: 'Use the same bucket and prefix on every device that syncs this vault.' });
+      }
+      this.syncButton.buttonEl.hidden = !this.plugin.isConfigured();
+      this.syncButton.setButtonText(status.review ? 'Review sync' : 'Sync Now').setDisabled(status.busy);
+    }
+
+    if (this.pauseRow && this.pauseButton) {
+      this.pauseRow.settingEl.hidden = status.review;
+      const paused = this.plugin.settings.autoSyncPaused;
+      this.pauseRow.setName(paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync');
+      this.pauseButton.setButtonText(paused ? 'Resume' : 'Pause');
+    }
+  }
+
   /** Re-render once the engine is rebuilt, unless the user is typing in a field. */
   private refreshIfIdle(): void {
-    const active = document.activeElement;
-    const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-    if (typing && this.containerEl.contains(active)) return;
+    if (this.containerEl.contains(this.containerEl.ownerDocument.activeElement)) return;
     this.display();
   }
 
@@ -64,6 +105,12 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
     const { containerEl } = this;
 
     containerEl.empty();
+    this.statusRow = new Setting(containerEl).setName('Sync status').setClass('qstorage-sync-status')
+      .addButton(button => {
+        this.syncButton = button.setCta().onClick(() => this.plugin.triggerSync());
+      });
+    this.statusRow.descEl.setAttribute('aria-live', 'polite');
+    this.pauseRow = this.pauseButton = undefined;
 
     // Built only from Setting components so spacing follows Obsidian's own layout.
     new Setting(containerEl)
@@ -91,8 +138,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.accessKeyId)
           .onChange(async (value) => {
             this.plugin.settings.accessKeyId = value;
-            await this.plugin.saveSettings();
             this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
+            await this.plugin.saveSettings();
           })
           .then((t) => this.bindConnectionField(t.inputEl))
       );
@@ -107,8 +154,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.secretAccessKey)
           .onChange(async (value) => {
             this.plugin.settings.secretAccessKey = value;
-            await this.plugin.saveSettings();
             this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
+            await this.plugin.saveSettings();
           });
         this.bindConnectionField(text.inputEl);
         // Mask the password field
@@ -125,8 +172,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.bucketName)
           .onChange(async (value) => {
             this.plugin.settings.bucketName = value;
-            await this.plugin.saveSettings();
             this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
+            await this.plugin.saveSettings();
           })
           .then((t) => this.bindConnectionField(t.inputEl))
       );
@@ -143,8 +190,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
             // The plugin records the prefix the engine was using as previousBucketPrefix
             // when it rebuilds the engine, so half-typed values never become the migration source.
             this.plugin.settings.bucketPrefix = value;
-            await this.plugin.saveSettings();
             this.plugin.scheduleReinitialize(() => this.refreshIfIdle());
+            await this.plugin.saveSettings();
           })
           .then((t) => this.bindConnectionField(t.inputEl))
       );
@@ -205,22 +252,21 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
         })
     );
 
-    // Sync Now button (only shown if credentials configured)
-    if (this.plugin.isConfigured()) {
-      new Setting(containerEl)
-        .setName('Sync Now')
-        .setDesc('Analyze and sync vault with QStorage')
-        .addButton((button) =>
-          button
-            .setButtonText('Sync Now')
-            .setCta()
-            .onClick(() => {
-              this.plugin.triggerSync();
-            })
-        );
-    }
-
     new Setting(containerEl).setName('Sync settings').setHeading();
+
+    new Setting(containerEl)
+      .setName('Keep deleted notes in QStorage')
+      .setDesc('Use QStorage Sync: Restore deleted file in the command palette to recover retained copies. Obsidian’s Deleted files setting controls where local deleted files go.')
+      .addDropdown(dropdown => dropdown
+        .addOption('30-days', '30 days')
+        .addOption('forever', 'Forever')
+        .addOption('none', 'Don’t keep')
+        .setValue(this.plugin.settings.remoteTrashRetention)
+        .onChange(async value => {
+          this.plugin.settings.remoteTrashRetention = value as RemoteTrashRetention;
+          await this.plugin.saveSettings();
+        }));
+
 
     new Setting(containerEl)
       .setName('Exclude Patterns')
@@ -235,8 +281,8 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.excludePatterns)
           .onChange(async (value) => {
             this.plugin.settings.excludePatterns = value;
-            await this.plugin.saveSettings();
             this.plugin.scheduleReinitialize();
+            await this.plugin.saveSettings();
           });
         this.bindConnectionField(text.inputEl);
 
@@ -272,18 +318,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           toggle
             .setValue(this.plugin.settings.autoSyncEnabled)
             .onChange(async (value) => {
-              this.plugin.settings.autoSyncEnabled = value;
-              await this.plugin.saveSettings();
-              if (value) {
-                this.plugin.autoSyncManager?.enable();
-                if (this.plugin.settings.autoSyncPaused) {
-                  this.plugin.autoSyncManager?.pause();
-                }
-              } else {
-                this.plugin.autoSyncManager?.disable();
-                this.plugin.settings.autoSyncPaused = false;
-                await this.plugin.saveSettings();
-              }
+              await this.plugin.setAutoSyncEnabled(value);
               // Refresh to show/hide pause button
               this.display();
             })
@@ -305,27 +340,12 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
               })
           );
 
-        const isPaused = this.plugin.autoSyncManager?.isPaused() ?? this.plugin.settings.autoSyncPaused;
-
-        new Setting(containerEl)
-          .setName(isPaused ? 'Resume Auto-Sync' : 'Pause Auto-Sync')
-          .setDesc(isPaused ? 'Resume automatic syncing on file changes. Manual Sync Now still works while paused.' : 'Temporarily stop automatic syncing. You can still use Sync Now manually.')
-          .addButton((button) =>
-            button
-              .setButtonText(isPaused ? 'Resume' : 'Pause')
-              .onClick(async () => {
-                if (isPaused) {
-                  this.plugin.autoSyncManager?.resume();
-                  this.plugin.settings.autoSyncPaused = false;
-                } else {
-                  this.plugin.autoSyncManager?.pause();
-                  this.plugin.settings.autoSyncPaused = true;
-                }
-                await this.plugin.saveSettings();
-                // Refresh display
-                this.display();
-              })
-          );
+        this.pauseRow = new Setting(containerEl)
+          .setClass('qstorage-sync-pause')
+          .setDesc('Sync Now is available while auto-sync is paused.')
+          .addButton(button => {
+            this.pauseButton = button.onClick(() => this.plugin.setAutoSyncPaused(!this.plugin.settings.autoSyncPaused));
+          });
       }
     }
 
@@ -457,5 +477,6 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
             void copyDiagnosticReport(this.app, this.plugin);
           })
       );
+    this.refreshSyncStatus();
   }
 }

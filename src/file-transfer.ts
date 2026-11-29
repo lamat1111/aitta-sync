@@ -46,6 +46,9 @@ export function canCopyServerSide(key: string): boolean {
 interface DownloadResult {
   content: ArrayBuffer;
   remoteMtime: number;
+  fileMtime: number;
+  lastModified?: Date;
+  etag?: string;
 }
 
 interface HeadResult {
@@ -98,7 +101,8 @@ export class FileTransferManager {
   async uploadFile(
     vaultPath: string,
     content: ArrayBuffer,
-    localMtime: number
+    remoteMtime: number,
+    fileMtime = remoteMtime
   ): Promise<void> {
     const client = this.getClient();
     const command = new PutObjectCommand({
@@ -106,7 +110,8 @@ export class FileTransferManager {
       Key: this.getS3Key(vaultPath),
       Body: new Uint8Array(content),
       Metadata: {
-        mtime: String(localMtime),
+        mtime: String(remoteMtime),
+        ...(fileMtime !== remoteMtime && { 'file-mtime': String(fileMtime) }),
       },
     });
 
@@ -120,7 +125,8 @@ export class FileTransferManager {
   async uploadFileMultipart(
     vaultPath: string,
     content: ArrayBuffer,
-    localMtime: number
+    remoteMtime: number,
+    fileMtime = remoteMtime
   ): Promise<void> {
     const client = this.getClient();
     const key = this.getS3Key(vaultPath);
@@ -132,7 +138,8 @@ export class FileTransferManager {
         Bucket: this.bucketName,
         Key: key,
         Metadata: {
-          mtime: String(localMtime),
+          mtime: String(remoteMtime),
+          ...(fileMtime !== remoteMtime && { 'file-mtime': String(fileMtime) }),
         },
       });
 
@@ -211,12 +218,13 @@ export class FileTransferManager {
   async upload(
     vaultPath: string,
     content: ArrayBuffer,
-    localMtime: number
+    remoteMtime: number,
+    fileMtime = remoteMtime
   ): Promise<void> {
     if (content.byteLength < MULTIPART_THRESHOLD_BYTES) {
-      await this.uploadFile(vaultPath, content, localMtime);
+      await this.uploadFile(vaultPath, content, remoteMtime, fileMtime);
     } else {
-      await this.uploadFileMultipart(vaultPath, content, localMtime);
+      await this.uploadFileMultipart(vaultPath, content, remoteMtime, fileMtime);
     }
   }
 
@@ -246,10 +254,14 @@ export class FileTransferManager {
 
     // SYNC-10: mtime from metadata, LastModified as fallback
     const remoteMtime = resolveRemoteMtime(response.Metadata, response.LastModified);
+    const fileMtime = resolveRemoteMtime({ mtime: response.Metadata?.['file-mtime'] ?? String(remoteMtime) }, response.LastModified);
 
     return {
       content: arrayBuffer,
       remoteMtime,
+      fileMtime,
+      lastModified: response.LastModified,
+      etag: response.ETag,
     };
   }
 
@@ -268,13 +280,43 @@ export class FileTransferManager {
   }
 
   /**
-   * Delete a file remotely, keeping a copy at "<prefix>.trash/<path>" so it can
+   * Delete a file remotely, keeping a copy at "<prefix>.trash/<deletion-id>/<path>" so it can
    * be recovered in QConsole. `.trash/**` is excluded from sync, so the copy is
    * never downloaded.
    */
-  async trashRemote(vaultPath: string): Promise<void> {
-    await this.copyObject(this.getS3Key(vaultPath), this.getS3Key(`.trash/${vaultPath}`));
-    await this.deleteRemote(vaultPath);
+  async trashRemote(vaultPath: string, recheck: () => Promise<boolean>): Promise<void> {
+    // QStorage ignores conditional DELETE. Give each deletion its own key so
+    // a second device never refreshes a trash object that a prune is deleting.
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, '0')
+    ).join('');
+    const deletionId = `${Date.now()}-${nonce}`;
+    await this.copyObject(this.getS3Key(vaultPath), this.getS3Key(`.trash/${deletionId}/${vaultPath}`));
+    if (await recheck()) await this.deleteRemote(vaultPath);
+  }
+
+  /** Permanently remove expired copies using exact keys inside this vault's trash. */
+  async pruneRemoteTrash(cutoff: number, shouldPrune: () => boolean): Promise<void> {
+    const prefix = this.getS3Key('.trash/');
+    const client = this.getClient();
+    const isExpired = (date: Date | undefined) => date !== undefined && date.getTime() < cutoff;
+
+    // Finish pagination before deleting objects from the listing.
+    for (const object of await this.listRemoteFilesRaw(prefix)) {
+      if (!shouldPrune()) return;
+      const Key = object.key;
+      if (!Key.startsWith(prefix) || !isExpired(object.lastModified)) continue;
+      try {
+        // Another device may have replaced this trash copy since the listing.
+        const current = await client.send(new HeadObjectCommand({ Bucket: this.bucketName, Key }));
+        if (!shouldPrune()) return;
+        if (isExpired(current.LastModified)) {
+          await client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key }));
+        }
+      } catch (error) {
+        logger.warn(`QStorage trash cleanup failed for ${Key}:`, error);
+      }
+    }
   }
 
   /**
@@ -431,9 +473,9 @@ export class FileTransferManager {
    * @param prefix - S3 prefix to list (full prefix, not relative vault path)
    * @returns Array of objects with raw S3 keys and sizes
    */
-  async listRemoteFilesRaw(prefix: string): Promise<Array<{ key: string; size: number }>> {
+  async listRemoteFilesRaw(prefix: string): Promise<Array<{ key: string; size: number; lastModified?: Date; etag?: string }>> {
     const client = this.getClient();
-    const files: Array<{ key: string; size: number }> = [];
+    const files: Array<{ key: string; size: number; lastModified?: Date; etag?: string }> = [];
     let continuationToken: string | undefined;
 
     do {
@@ -452,6 +494,8 @@ export class FileTransferManager {
           files.push({
             key: object.Key,
             size: object.Size || 0,
+            lastModified: object.LastModified,
+            etag: object.ETag,
           });
         }
       }

@@ -111,7 +111,7 @@ export class SyncMetadataManager {
       syncedAt: 0,
       size: 0,
     };
-    state.files[path] = { ...existing, ...metadata, path };
+    state.files[path] = { ...existing, pendingRestoreMtime: undefined, ...metadata, path };
   }
 
   /** Remove file metadata in memory. Caller must call saveLocal() after batch updates. */
@@ -128,7 +128,9 @@ export class SyncMetadataManager {
 
   /** Reset to empty state and save (Force Full Sync). */
   async clearState(): Promise<void> {
-    await this.saveLocal(this.createEmptyState());
+    const state = this.createEmptyState();
+    state.lastTrashPruneAt = this.getState().lastTrashPruneAt;
+    await this.saveLocal(state);
   }
 
   private createEmptyState(): SyncState {

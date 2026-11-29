@@ -343,7 +343,11 @@ export class SyncAnalyzer {
     const base = { path, localMtime, remoteMtime };
 
     // No metadata: this device never synced this file.
-    if (!metadata) {
+    const pendingRestore = metadata?.pendingRestoreMtime !== undefined;
+    if (pendingRestore && local && remote) {
+      return { ...base, type: 'conflict', size: local.size, reason: 'remote file appeared before the restore was synced' };
+    }
+    if (!metadata || pendingRestore) {
       if (local && !remote) {
         return { ...base, type: 'upload', size: local.size, reason: 'new local file' };
       }
@@ -379,7 +383,7 @@ export class SyncAnalyzer {
       if (localChanged) {
         return { ...base, type: 'upload', size: local.size, reason: 'deleted on another device, but edited here: re-uploading' };
       }
-      return { ...base, type: 'delete_local', reason: 'deleted on another device (moved to .trash)' };
+      return { ...base, type: 'delete_local', reason: 'deleted on another device' };
     }
 
     // Both exist: three-way comparison.

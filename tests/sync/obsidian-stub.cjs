@@ -1,6 +1,11 @@
 // Minimal stand-in for the obsidian module, which only exists inside the app.
+class TFile { constructor(path) { this.path = path; } }
+class TFolder { constructor(path) { this.path = path; } }
 class Notice { constructor() {} }
 class Modal { constructor(app) { this.app = app; } open() {} close() {} }
+class Plugin {}
+class PluginSettingTab {}
+class SuggestModal extends Modal {}
 
 /**
  * requestUrl modelled on Obsidian's: resolves with { status, headers,
@@ -9,7 +14,12 @@ class Modal { constructor(app) { this.app = app; } open() {} close() {} }
  */
 const stub = {
   Notice,
+  TFile,
+  TFolder,
   Modal,
+  Plugin,
+  PluginSettingTab,
+  SuggestModal,
   apiVersion: '1.7.3',
   Platform: { isDesktop: true, isMobile: false, isDesktopApp: true, isMobileApp: false, isIosApp: false, isAndroidApp: false, isPhone: false, isTablet: false, isMacOS: false, isWin: true },
   transport: null,

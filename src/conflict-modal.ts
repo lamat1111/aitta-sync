@@ -8,6 +8,7 @@
 import { App, Modal, Setting } from 'obsidian';
 import type { SyncAction } from './sync-types';
 import type { ConflictResolution, ConflictResolutionChoice } from './sync-types';
+import { hasNewerConflictVersion } from './sync-types';
 
 // Keep both versions unless the user picks otherwise: no edit is lost by default.
 const DEFAULT_CHOICE: ConflictResolutionChoice = 'keep_both';
@@ -39,18 +40,19 @@ export class ConflictResolutionModal extends Modal {
     contentEl.addClass('qstorage-conflict-modal');
 
     // Title
-    contentEl.createEl('h2', { text: 'Resolve Conflicts' });
+    contentEl.createEl('h2', { text: 'Resolve conflicts' });
+    const scroll = contentEl.createDiv({ cls: 'qstorage-sync-scroll' });
 
     // Description
     const count = this.conflicts.length;
-    contentEl.createDiv({
+    scroll.createDiv({
       cls: 'qstorage-conflict-description',
-      text: `${count} file${count !== 1 ? 's' : ''} have been modified both locally and remotely. Choose how to resolve each conflict.`,
+      text: `Choose which versions to keep for ${count} ${count === 1 ? 'file' : 'files'}. Keep both saves the QStorage version as a separate copy.`,
     });
 
     // Render each conflict
     for (const conflict of this.conflicts) {
-      this.renderConflictCard(contentEl, conflict);
+      this.renderConflictCard(scroll, conflict);
     }
 
     // Buttons
@@ -61,7 +63,7 @@ export class ConflictResolutionModal extends Modal {
       this.close();
     });
 
-    const resolveButton = buttonContainer.createEl('button', { text: 'Resolve All' });
+    const resolveButton = buttonContainer.createEl('button', { text: 'Apply sync' });
     resolveButton.addClass('mod-cta');
     resolveButton.addEventListener('click', () => {
       this.handleResolveAll();
@@ -73,6 +75,7 @@ export class ConflictResolutionModal extends Modal {
 
     // File path
     card.createDiv({ cls: 'qstorage-conflict-path', text: conflict.path });
+    card.createDiv({ cls: 'qstorage-conflict-description', text: conflict.reason });
 
     // Date comparison
     const datesEl = card.createDiv({ cls: 'qstorage-conflict-dates' });
@@ -84,7 +87,7 @@ export class ConflictResolutionModal extends Modal {
     const remoteDate = this.formatDate(remoteMtime);
 
     // Determine which is newer
-    const localIsNewer = localMtime > remoteMtime;
+    const localIsNewer = remoteMtime > 0 && localMtime > remoteMtime;
 
     const localLine = datesEl.createDiv();
     localLine.setText(`Local: ${localDate}`);
@@ -94,7 +97,7 @@ export class ConflictResolutionModal extends Modal {
 
     const remoteLine = datesEl.createDiv();
     remoteLine.setText(`Remote: ${remoteDate}`);
-    if (!localIsNewer) {
+    if (localMtime > 0 && remoteMtime > localMtime) {
       remoteLine.addClass('qstorage-conflict-newer');
     }
 
@@ -105,7 +108,7 @@ export class ConflictResolutionModal extends Modal {
         dropdown
           .addOptions({
             keep_both: 'Keep both (remote saved as a conflict copy)',
-            keep_newer: 'Keep newer (discard the older version)',
+            ...(hasNewerConflictVersion(localMtime, remoteMtime) ? { keep_newer: 'Keep newer (discard the older version)' } : {}),
             keep_local: 'Keep this device\'s version',
             keep_remote: 'Keep the QStorage version',
           })
@@ -139,7 +142,7 @@ export class ConflictResolutionModal extends Modal {
     const resolutions: ConflictResolution[] = [];
 
     for (const conflict of this.conflicts) {
-      const choice = this.selections.get(conflict.path) || 'keep_newer';
+      const choice = this.selections.get(conflict.path) ?? DEFAULT_CHOICE;
 
       resolutions.push({
         path: conflict.path,

@@ -16,6 +16,7 @@ export interface FileMetadata {
   hash: string;           // Reserved; always '' in v1
   syncedAt: number;       // Timestamp of last successful sync (epoch ms)
   size: number;           // File size in bytes
+  pendingRestoreMtime?: number; // Minimum remote mtime for the next upload of a recovered file
 }
 
 /**
@@ -26,6 +27,7 @@ export interface FileMetadata {
  */
 export interface SyncState {
   version: number;        // Schema version
+  lastTrashPruneAt?: number; // Last attempt on this device for this target (epoch ms)
   lastSyncedAt: number;   // Timestamp of last completed sync
   target?: string;        // "<bucket>/<prefix>" this state belongs to
   files: Record<string, FileMetadata>; // Keyed by relative vault path
@@ -68,7 +70,7 @@ export interface SyncPlan {
   uploads: SyncAction[];
   downloads: SyncAction[];
   deletions: SyncAction[];        // Remote deletions
-  localDeletions: SyncAction[];   // Local files moved to .trash/
+  localDeletions: SyncAction[];   // Local files removed according to Obsidian’s preference
   conflicts: SyncAction[];
   unchanged: SyncAction[];
   staleMetadata: string[];        // Paths gone on both sides; metadata to drop
@@ -93,6 +95,10 @@ export interface ExclusionConfig {
  */
 export type ConflictResolutionChoice = 'keep_local' | 'keep_remote' | 'keep_newer' | 'keep_both';
 
+export function hasNewerConflictVersion(localMtime: number, remoteMtime: number): boolean {
+  return localMtime > 0 && remoteMtime > 0 && localMtime !== remoteMtime;
+}
+
 /**
  * ConflictResolution - resolution decision for a single conflict
  */
@@ -112,14 +118,11 @@ export interface SyncResult {
   uploaded: number;
   downloaded: number;
   deleted: number;          // Remote deletions
-  trashedLocally: number;   // Local files moved to .trash/
+  retainedRemotely: number; // Completed deletions with a copy available to the restore command
+  trashedLocally: number;   // Local files removed according to Obsidian’s preference
   conflicts: number;
   skipped: Array<{ path: string; reason: string }>; // Changed since analysis; left for next sync
   errors: Array<{ path: string; error: string }>;
   unreadable: string[];     // Could not be checked this time; left untouched
+  duplicateNames: string[]; // Unreadable because of equivalent Unicode paths
 }
-
-/**
- * SyncStatus - represents the current sync state for status bar display
- */
-export type SyncStatus = 'synced' | 'syncing' | 'paused' | 'error' | 'not-configured';

@@ -17,9 +17,14 @@ Sync an Obsidian vault across devices using Quilibrium's S3-compatible QStorage.
 - **Enable Auto-Sync** is off by default. When enabled, it checks on startup, on file changes, and on the configured interval. It pauses for conflicts or many deletions. Choose **Review sync** to see a fresh preview.
 - Obsidian's **Deleted files** setting controls how removals on this device are handled. QStorage can keep remote removals for 30 days (the default) or indefinitely, or skip keeping a copy. Use the same retention setting on devices sharing a bucket and prefix.
 - To recover a copy kept in QStorage, open the command palette and choose **QStorage Sync: Restore deleted file**. Search by vault path and choose the deletion date. If the original path is occupied, the plugin asks before restoring under a different name.
-- If a manual sync runs into problems, **Retry** checks again and opens a fresh preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.
+- If a manual sync runs into problems, use **Retry** to recheck the preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.
 
 Workspace layouts and vault trash are excluded by default. Add your own glob patterns in **Exclude Patterns**. The [user guide](docs/user-guide.md) covers exclusions, prefix migration, and troubleshooting. See the [beta testing guide](docs/beta-testing.md) for desktop and mobile test scenarios.
+
+## Current limitations
+
+- **Android downloads are limited to 20 MiB per file.** Sync reports larger files and continues with the rest of the vault. The QStorage copy and any existing local copy are preserved. This limit also applies when restoring a file or downloading a remote version to resolve a conflict. Android can still upload larger files using multipart uploads.
+- **Retry after a connection error may close the Android preview.** Once the connection is back, choose **Sync Now** to run a fresh check.
 
 ## Build from source
 

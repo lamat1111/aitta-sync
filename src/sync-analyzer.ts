@@ -291,7 +291,7 @@ export class SyncAnalyzer {
         logger.warn(`Could not compare ${path}:`, error);
       }
     });
-    await this.transferManager.executeWithConcurrency(tasks, 3);
+    await this.transferManager.executeWithConcurrency(tasks, this.transferManager.downloadConcurrency);
     return result;
   }
 

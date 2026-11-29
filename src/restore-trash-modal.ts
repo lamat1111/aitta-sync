@@ -46,7 +46,7 @@ export async function openTrashRecovery(app: App, engine: SyncEngine, isCurrent:
           break;
       }
     } catch (error) {
-      reportRecoveryError('Could not restore file', error);
+      reportRecoveryError(`Could not restore ${copy.originalPath}`, error);
     } finally {
       restoring.hide();
     }

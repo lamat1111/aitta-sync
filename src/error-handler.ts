@@ -28,6 +28,8 @@ export interface ErrorClassification {
   retryable: boolean;
 }
 
+export class AndroidDownloadError extends Error {}
+
 /**
  * Classifies S3 errors into known types with appropriate messages
  *
@@ -35,6 +37,9 @@ export interface ErrorClassification {
  * @returns Classification with type, message, and retryability
  */
 export function classifyS3Error(error: any): ErrorClassification {
+  if (error instanceof AndroidDownloadError) {
+    return { type: S3ErrorType.UNKNOWN, message: error.message, retryable: false };
+  }
   // Auth errors (ERRH-02)
   if (
     error.name === 'AccessDenied' ||

@@ -32,7 +32,7 @@ export class ExclusionEngine {
     '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json',
   ];
 
-  constructor(config: ExclusionConfig) {
+  constructor(config: ExclusionConfig, private downloadStaging?: string) {
     // Paths and patterns are compared in NFC, so "Città/**" matches however the device spells it.
     this.userPatterns = config.userPatterns.map(canonicalPath);
   }
@@ -45,6 +45,7 @@ export class ExclusionEngine {
    */
   isExcluded(rawPath: string): boolean {
     const filePath = canonicalPath(rawPath);
+    if (this.downloadStaging && filePath.startsWith(`${this.downloadStaging}/`)) return true;
     // Check programmatic exclusions first (highest priority)
     for (const excluded of this.programmaticExclusions) {
       if (filePath === excluded) {

@@ -19,13 +19,14 @@ import { createQStorageClient, normalizeBucketPrefix, type QStorageCredentials }
 import { FileTransferManager } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
-import { SyncAnalyzer, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, type ContentCompareCache } from './sync-analyzer';
+import { SyncAnalyzer, SyncAnalysisStopped, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, type ContentCompareCache } from './sync-analyzer';
 import type { SyncAction, SyncPlan, SyncResult, ConflictResolution } from './sync-types';
 import { hasNewerConflictVersion } from './sync-types';
 import { withRetry, classifyS3Error, retryDefaults, S3ErrorType } from './error-handler';
 import { logger } from './logger';
 import { canonicalPath } from './path-names';
 import { localTrashOption } from './local-deletion';
+import { DownloadWriter, DOWNLOAD_STAGING_DIR } from './download-write';
 import {
   inspectRestorePath, isRecoverablePath, parseTrashCopy, suggestRestorePath, TRASH_PATH,
   type RestoreResult, type TrashCopy,
@@ -41,6 +42,7 @@ export interface PreviewDeletionPolicy {
 }
 
 export type AutoSyncOutcome =
+  | { kind: 'paused'; result?: SyncResult }
   | { kind: 'nothing'; unreadable: string[] }
   | { kind: 'synced'; result: SyncResult }
   | { kind: 'conflicts'; count: number; fullyChecked: boolean }
@@ -79,12 +81,14 @@ export class SyncEngine {
   private transferManager: FileTransferManager | null = null;
   private metadataManager: SyncMetadataManager | null = null;
   private exclusionEngine: ExclusionEngine | null = null;
+  private downloadWriter!: DownloadWriter;
   private bucketName = '';
   private prefix = '';
 
   private compareCache: ContentCompareCache = new Map();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = false;
+  private stopping = false;
 
   constructor(
     private plugin: AittaPlugin,
@@ -114,7 +118,11 @@ export class SyncEngine {
     const userPatterns = settings.excludePatterns
       ? settings.excludePatterns.split('\n').map(p => p.trim()).filter(p => p !== '')
       : [];
-    this.exclusionEngine = new ExclusionEngine({ userPatterns });
+    const pluginDir = this.plugin.manifest?.dir
+      ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest?.id ?? 'aitta-sync'}`;
+    const staging = `${pluginDir}/${DOWNLOAD_STAGING_DIR}`;
+    this.exclusionEngine = new ExclusionEngine({ userPatterns }, staging);
+    this.downloadWriter = new DownloadWriter(this.adapter, staging);
 
     this.metadataManager = new SyncMetadataManager(this.plugin, () => `${this.bucketName}/${this.prefix}`);
     await this.metadataManager.initialize();
@@ -136,6 +144,7 @@ export class SyncEngine {
   /** Run fn after every previously queued operation has finished. */
   runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(async () => {
+      if (this.stopping) throw new Error('Aitta is stopping');
       this.busy = true;
       try {
         return await fn();
@@ -260,9 +269,17 @@ export class SyncEngine {
    * Auto-sync: analyze and execute in one locked step. Never executes a plan
    * with conflicts or a suspicious number of deletions; the caller pauses.
    */
-  syncAuto(): Promise<AutoSyncOutcome> {
+  syncAuto(onProgress?: ProgressCallback, shouldStop?: () => boolean): Promise<AutoSyncOutcome> {
     return this.runExclusive(async () => {
-      const plan = await this.analyzeUnlocked();
+      if (shouldStop?.()) return { kind: 'paused' };
+      let plan: SyncPlan;
+      try {
+        plan = await this.analyzeUnlocked(shouldStop);
+      } catch (error) {
+        if (error instanceof SyncAnalysisStopped) return { kind: 'paused' };
+        throw error;
+      }
+      if (shouldStop?.()) return { kind: 'paused' };
       if (plan.conflicts.length > 0) {
         return { kind: 'conflicts', count: plan.conflicts.length, fullyChecked: plan.unreadable.length === 0 };
       }
@@ -275,8 +292,8 @@ export class SyncEngine {
         await this.pruneRemoteTrashUnlocked();
         return { kind: 'nothing', unreadable: plan.unreadable };
       }
-      const result = await this.executePlanUnlocked(plan);
-      return { kind: 'synced', result };
+      const result = await this.executePlanUnlocked(plan, onProgress, undefined, shouldStop);
+      return shouldStop?.() ? { kind: 'paused', result } : { kind: 'synced', result };
     });
   }
 
@@ -413,6 +430,12 @@ export class SyncEngine {
     this.exclusionEngine = null;
   }
 
+  async stop(): Promise<void> {
+    this.stopping = true;
+    await this.queue;
+    this.destroy();
+  }
+
   // ---------------------------------------------------------------------------
 
   private requireTransfer(): FileTransferManager {
@@ -425,16 +448,18 @@ export class SyncEngine {
     return this.metadataManager;
   }
 
-  private async analyzeUnlocked(): Promise<SyncPlan> {
+  private async analyzeUnlocked(shouldStop?: () => boolean): Promise<SyncPlan> {
     if (!this.exclusionEngine) throw new Error('SyncEngine not initialized');
+    await this.downloadWriter.recover();
     const analyzer = new SyncAnalyzer(
       this.plugin.app.vault,
       this.requireTransfer(),
       this.requireMetadata(),
       this.exclusionEngine,
-      this.compareCache
+      this.compareCache,
+      () => this.stopping || Boolean(shouldStop?.()),
     );
-    const plan = await analyzer.analyze();
+    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex);
 
     // Files identical on both sides without history (new device, Force Full
     // Sync, new prefix) are in sync right now. Record that, or a later deletion
@@ -506,7 +531,7 @@ export class SyncEngine {
    * actually has afterwards. Recording the remote mtime instead made every
    * download look like a local edit on the next sync.
    */
-  private async writeLocal(path: string, content: ArrayBuffer, remoteMtime: number, beforeWrite?: () => Promise<void>): Promise<number> {
+  private async writeLocal(path: string, content: ArrayBuffer, remoteMtime: number, beforeWrite?: () => Promise<boolean>): Promise<number> {
     const slash = path.lastIndexOf('/');
     if (slash > 0) {
       const parentDir = path.slice(0, slash);
@@ -514,8 +539,10 @@ export class SyncEngine {
         await this.adapter.mkdir(parentDir);
       }
     }
-    if (beforeWrite) await beforeWrite();
-    await this.adapter.writeBinary(path, content, remoteMtime > 0 ? { mtime: remoteMtime } : undefined);
+    await this.downloadWriter.write(path, content, remoteMtime, beforeWrite ?? (async () => {
+      if (await this.adapter.exists(path)) throw new ChangedSinceAnalysis('local file appeared during sync');
+      return false;
+    }));
     const written = await this.localMtime(path);
     if (written === null) throw new Error(`File missing after write: ${path}`);
     return written;
@@ -574,6 +601,7 @@ export class SyncEngine {
     plan: SyncPlan,
     onProgress?: ProgressCallback,
     deletionPolicy?: PreviewDeletionPolicy,
+    shouldStop?: () => boolean,
   ): Promise<SyncResult> {
     const transferManager = this.requireTransfer();
     const metadataManager = this.requireMetadata();
@@ -593,8 +621,10 @@ export class SyncEngine {
 
     const total = plan.uploads.length + plan.downloads.length + plan.deletions.length + plan.localDeletions.length;
     let done = 0;
+    const stopped = () => this.stopping || shouldStop?.();
 
     const guarded = (action: SyncAction, run: () => Promise<void>) => async () => {
+      if (stopped()) return;
       onProgress?.(action.path, done, total);
       try {
         await run();
@@ -629,10 +659,13 @@ export class SyncEngine {
       const { content, remoteMtime, fileMtime } = await withRetry(
         () => transferManager.downloadFile(remotePath, action.size), RETRY('download', remotePath)
       );
-      if (!this.sameMtime(await this.localMtime(localPath), action.localMtime)) {
-        throw new ChangedSinceAnalysis('local file changed during sync; will re-check next sync');
-      }
-      const localMtime = await this.writeLocal(localPath, content, fileMtime);
+      const localMtime = await this.writeLocal(localPath, content, fileMtime, async () => {
+        if (!this.sameMtime(await this.localMtime(localPath), action.localMtime)
+          || (action.localMtime === null && await this.adapter.exists(localPath))) {
+          throw new ChangedSinceAnalysis('local file changed during sync; will re-check next sync');
+        }
+        return action.localMtime !== null;
+      });
       metadataManager.updateFileMetadata(action.path, {
         localMtime, remoteMtime, syncedAt: Date.now(), size: content.byteLength, hash: '',
       });
@@ -641,6 +674,7 @@ export class SyncEngine {
 
     // Remote deletions: only if the file is still gone locally and unchanged remotely.
     for (const action of plan.deletions) {
+      if (stopped()) break;
       await guarded(action, async () => {
         const remotePath = remotePathOf(action);
         const checkDeletion = async () => {
@@ -648,7 +682,7 @@ export class SyncEngine {
           if (remoteNow !== null && !this.sameMtime(remoteNow, action.remoteMtime)) {
             throw new ChangedSinceAnalysis('remote copy changed during sync; kept');
           }
-          if ((await this.localMtime(localPathOf(action))) !== null) {
+          if (await this.adapter.exists(localPathOf(action))) {
             throw new ChangedSinceAnalysis('file reappeared locally; kept');
           }
           return remoteNow !== null;
@@ -680,6 +714,7 @@ export class SyncEngine {
 
     // Local deletions: follow Obsidian’s preference, only if unchanged here.
     for (const action of plan.localDeletions) {
+      if (stopped()) break;
       await guarded(action, async () => {
         const localPath = localPathOf(action);
         if ((await this.currentRemoteMtime(remotePathOf(action))) !== null) {
@@ -706,7 +741,7 @@ export class SyncEngine {
     state.lastSyncedAt = Date.now();
     await metadataManager.saveLocal(state);
 
-    await this.pruneRemoteTrashUnlocked();
+    if (!stopped()) await this.pruneRemoteTrashUnlocked();
     return result;
   }
 
@@ -721,6 +756,7 @@ export class SyncEngine {
     let done = 0;
 
     for (const resolution of resolutions) {
+      if (this.stopping) break;
       const path = resolution.path;
       const localPath = localPathOf(resolution), remotePath = remotePathOf(resolution);
       onProgress?.(path, done, total);
@@ -765,6 +801,7 @@ export class SyncEngine {
             if (!matchesReviewedMtime(await this.localMtime(localPath), resolution.localMtime)) {
               throw new ChangedSinceAnalysis('local file changed again; resolve it on the next sync');
             }
+            return true;
           });
           metadataManager.updateFileMetadata(path, { localMtime, remoteMtime, syncedAt: Date.now(), size: content.byteLength, hash: '' });
           result.downloaded++;

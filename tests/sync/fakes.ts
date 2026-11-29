@@ -294,6 +294,43 @@ export class FakeVault {
     mkdir: async (p: string) => {
       if (!(await this.adapter.exists(p))) this.folders.add(this.nameForNew(p));
     },
+    list: async (p: string) => {
+      const children = (paths: Iterable<string>) => [...paths].filter(path =>
+        path.startsWith(p + '/') && !path.slice(p.length + 1).includes('/'));
+      return { files: children(this.files.keys()), folders: children(this.allFolders()) };
+    },
+    rename: async (from: string, to: string) => {
+      const key = this.resolve(from);
+      if (await this.adapter.exists(to)) throw new Error('Cannot rename ' + from);
+      if (key === undefined) {
+        if (!this.folders.has(from)) throw new Error('Cannot rename ' + from);
+        for (const folder of [...this.folders]) {
+          if (folder !== from && !folder.startsWith(from + '/')) continue;
+          this.folders.delete(folder);
+          this.folders.add(to + folder.slice(from.length));
+        }
+        for (const [path, file] of [...this.files]) {
+          if (!path.startsWith(from + '/')) continue;
+          this.files.delete(path);
+          this.files.set(to + path.slice(from.length), file);
+        }
+        return;
+      }
+      this.files.set(this.nameForNew(to), this.files.get(key)!);
+      this.files.delete(key);
+    },
+    copy: async (from: string, to: string) => {
+      const key = this.resolve(from);
+      if (key === undefined || await this.adapter.exists(to)) throw new Error('Cannot copy ' + from);
+      const file = this.files.get(key)!;
+      this.files.set(this.nameForNew(to), { data: file.data.slice(), mtime: file.mtime });
+    },
+    rmdir: async (p: string, _recursive: boolean) => {
+      for (const file of this.files.keys()) if (file.startsWith(p + '/')) this.files.delete(file);
+      for (const folder of this.folders) {
+        if (folder === p || folder.startsWith(p + '/')) this.folders.delete(folder);
+      }
+    },
     read: async (p: string) => {
       const f = this.files.get(p);
       if (!f) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });

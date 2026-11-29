@@ -24,6 +24,7 @@ export class AutoSyncManager {
   private paused = false;
   private autoPauseReason: AutoPauseReason | null = null;
   private isSyncing = false;
+  private activeRun?: { stop: boolean };
   private rerunRequested = false;
   /** The current run is the one follow-up granted for skipped files. */
   private inSkipFollowUp = false;
@@ -42,9 +43,10 @@ export class AutoSyncManager {
   constructor(
     private plugin: Plugin,
     private getSyncEngine: () => SyncEngine | null,
-    private onStatus: ((status: 'syncing' | 'synced' | 'error', engine: SyncEngine, detail?: string) => void) | null,
+    private onStatus: ((status: 'syncing' | 'synced' | 'error' | 'stopped', engine: SyncEngine, detail?: string) => void) | null,
     private onAutoPaused: (reason: AutoPauseReason, engine: SyncEngine, fullyChecked: boolean) => void,
-    private onOutcome: (summary: string) => void = () => {}
+    private onOutcome: (summary: string) => void = () => {},
+    private onProgress: (done: number, total: number) => void = () => {},
   ) {}
 
   /**
@@ -69,6 +71,7 @@ export class AutoSyncManager {
   }
 
   disable(): void {
+    if (this.activeRun) this.activeRun.stop = true;
     if (!this.enabled) return;
     this.enabled = false;
     this.eventRefs.forEach(ref => this.plugin.app.vault.offref(ref));
@@ -92,6 +95,7 @@ export class AutoSyncManager {
 
   /** Pause by user request (PAUS-01, PAUS-02). */
   pause(reason: AutoPauseReason | null = null): void {
+    if (this.activeRun) this.activeRun.stop = true;
     this.paused = true;
     this.autoPauseReason = reason;
     this.clearTimers();
@@ -100,8 +104,10 @@ export class AutoSyncManager {
 
   /** Resume (PAUS-06: does not trigger an immediate sync). */
   resume(): void {
+    const wasPaused = this.paused;
     this.paused = false;
     this.autoPauseReason = null;
+    if (wasPaused) this.scheduleSync();
     logger.info('Auto-sync resumed');
   }
 
@@ -199,11 +205,26 @@ export class AutoSyncManager {
     }
 
     this.isSyncing = true;
+    const run = { stop: false };
+    this.activeRun = run;
     try {
       this.onStatus?.('syncing', syncEngine);
-      const outcome = await syncEngine.syncAuto();
+      const outcome = await syncEngine.syncAuto(
+        (_path, done, total) => this.onProgress(done, total),
+        () => run.stop,
+      );
       const wasSkipFollowUp = this.inSkipFollowUp;
       this.inSkipFollowUp = false;
+
+      if (outcome.kind === 'paused') {
+        const result = outcome.result;
+        const failed = result?.errors.length ?? 0;
+        this.onOutcome(result
+          ? `stopped: ${result.uploaded} uploaded, ${result.downloaded} downloaded, ${result.deleted + result.trashedLocally} deleted, ${failed} failed`
+          : 'stopped before transfers');
+        this.onStatus?.('stopped', syncEngine, failed ? `${failed} failed before stopping` : undefined);
+        return;
+      }
 
       if (outcome.kind === 'conflicts') {
         this.autoPause('conflicts', syncEngine, outcome.fullyChecked, 'Sync paused: conflicts detected. Choose Review sync in the plugin settings.');
@@ -270,6 +291,7 @@ export class AutoSyncManager {
       logger.error('Auto-sync error:', error);
       this.onOutcome(`failed: ${errorMessage}`);
     } finally {
+      this.activeRun = undefined;
       this.isSyncing = false;
       if (this.rerunRequested) {
         this.rerunRequested = false;

@@ -16,7 +16,7 @@ Sync your Obsidian vault across devices on QStorage, Quilibrium's decentralized 
 
 - **Stored encrypted.** Files on the Quilibrium network are encrypted: node operators cannot read them, only someone with your access keys can. Quilibrium: "All data is encrypted and distributed across the network — only you can decrypt it." ([QConsole](https://quilibrium.com/qconsole))
 - **Encrypted by QStorage, not on your device.** Aitta sends your notes to QStorage over HTTPS, and QStorage encrypts them. Aitta adds no encryption of its own before upload.
-- **Your access keys are what unlock your files,** and they are saved unencrypted in `.obsidian/plugins/aitta-sync/data.json`, like most Obsidian plugin settings. Aitta never uploads that file, but other tools that copy your whole vault folder can: cloud folders, Git backups, shared copies of the vault. Use a QStorage key that can only reach your sync bucket, keep that file out of Git, and revoke the key in QConsole if it may have leaked.
+- **Your access keys unlock your files.** Aitta saves them in Obsidian’s Secret Storage, outside the vault. If you’re upgrading, fully restart Obsidian after Aitta first opens so it can verify the move and remove the old keys from its settings file. Use a QStorage key limited to your sync bucket, and revoke it in QConsole if an earlier copy may have leaked.
 - **Stays on your device:** your keys, the sync history, and Obsidian's own settings (the `.obsidian` folder). The diagnostic report removes keys, bucket names and prefixes.
 
 More detail in the [user guide](docs/user-guide.md#security--privacy).
@@ -31,6 +31,8 @@ Aitta is free. You pay Quilibrium for QStorage, and only above the free tier:
 Current prices and a cost calculator are on the [QConsole page](https://quilibrium.com/qconsole). Rates above as listed in November 2026.
 
 ## Install the beta
+
+Requires Obsidian 1.11.5 or later on each device.
 
 Get `main.js`, `manifest.json`, and `styles.css` from the beta build shared with you, or [build them from source](#build-from-source) on a computer. Install the three files on each device you want to test. They go directly in your test vault's `.obsidian/plugins/aitta-sync/` folder. Create any missing folders.
 
@@ -47,7 +49,7 @@ Reopen Obsidian on each device. In **Settings > Community plugins**, turn off Re
 ## Run your first test sync
 
 1. Create a bucket and get access keys in [QConsole](https://qconsole.quilibrium.com).
-2. In **Settings > Aitta Sync**, enter your access keys, bucket name, and test prefix (for example, `beta-test/`). Use the same bucket and prefix on each test device.
+2. In **Settings > Aitta Sync**, enter your access keys and choose **Save keys**. Enter your bucket name and test prefix (for example, `beta-test/`). Use the same bucket and prefix on each test device.
 3. Run **Test Connection** on both devices. Leave **Enable Auto-Sync** off for the first test.
 4. Create a sample note on one device. Choose **Sync Now** in the **Sync status** row, check that the preview shows the expected upload, and choose **Apply sync**. On the second device, repeat the sync and check that the note opens there.
 5. Use the [beta test checklist](docs/beta-testing.md) for edits, deletions, conflicts, and instructions for reporting results.
@@ -56,9 +58,10 @@ For agent-assisted setup, point your agent to the [QStorage setup skill](skills/
 
 ## Sync and recover files
 
-- **Sync status** shows the last successful check, any reason auto-sync paused, and the current bucket and prefix. On desktop, click the status bar item to open the same settings.
+- **Sync status** shows when Aitta is checking, how many files auto-sync has processed, and the last result. On desktop, click the status bar item to open the same settings.
 - The preview lists uploads, downloads, conflicts, and removals. It shows removal counts separately for QStorage and the current device and explains where copies can be recovered. Choose **Apply sync**, or **Resolve conflicts** when two versions need review. **Keep both** is the initial choice for each conflict.
 - **Enable Auto-Sync** is off by default. When enabled, it checks on startup, on file changes, and on the configured interval. It pauses for conflicts or many deletions. Choose **Review sync** to see a fresh preview.
+- To stop before closing Obsidian, click **Pause** and wait for **Auto-sync paused**. Active file operations finish and their results are saved. **Resume** checks the vault again. If an interrupted overwrite leaves uncertain contents, Aitta keeps both copies and reports the recovery path in the diagnostic report.
 - Obsidian's **Deleted files** setting controls how removals on this device are handled. QStorage can keep remote removals for 30 days (the default) or indefinitely, or skip keeping a copy. Use the same retention setting on devices sharing a bucket and prefix.
 - To recover a copy kept in QStorage, open the command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and choose the deletion date. If the original path is occupied, the plugin asks before restoring under a different name.
 - If a manual sync runs into problems, use **Retry** to recheck the preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.

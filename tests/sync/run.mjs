@@ -8,7 +8,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const outDir = mkdtempSync(join(tmpdir(), 'qstorage-sync-tests-'));
+const outDir = mkdtempSync(join(tmpdir(), 'aitta-tests-'));
 // Optional argument: test file name in this folder. Default: every offline
 // suite (*.test.ts except live.test.ts, which needs real QStorage).
 const entries = process.argv[2]

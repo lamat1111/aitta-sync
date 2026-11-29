@@ -1,5 +1,5 @@
 import { Plugin, Notice, Platform } from 'obsidian';
-import { QStorageSyncSettings, DEFAULT_SETTINGS, QStorageSyncSettingTab } from './settings';
+import { AittaSettings, DEFAULT_SETTINGS, AittaSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
 import { SyncPreviewModal } from './sync-preview-modal';
 import { openTrashRecovery } from './restore-trash-modal';
@@ -13,15 +13,15 @@ import type { LastSyncInfo } from './diagnostics';
 
 const REINIT_DELAY_MS = 1000;
 
-export default class QStorageSyncPlugin extends Plugin {
-  settings!: QStorageSyncSettings;
+export default class AittaPlugin extends Plugin {
+  settings!: AittaSettings;
   syncEngine: SyncEngine | null = null;
   statusBar: SyncStatusBar | null = null;
   autoSyncManager: AutoSyncManager | null = null;
   /** Shown in the diagnostic report. In memory only: resets when Obsidian restarts. */
   lastSync: LastSyncInfo | null = null;
 
-  private settingTab: QStorageSyncSettingTab | null = null;
+  private settingTab: AittaSettingTab | null = null;
   private manualPreview: SyncPreviewModal | null = null;
   private manualActivity?: SyncActivity;
   private autoSyncRunning = false;
@@ -38,7 +38,7 @@ export default class QStorageSyncPlugin extends Plugin {
 
   async onload() {
     await this.loadSettings();
-    this.settingTab = new QStorageSyncSettingTab(this.app, this);
+    this.settingTab = new AittaSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
 
     if (Platform.isDesktopApp) {
@@ -77,13 +77,13 @@ export default class QStorageSyncPlugin extends Plugin {
     this.refreshSyncStatus();
     this.autoSyncManager.setPollInterval(this.settings.pullIntervalMinutes);
 
-    this.addRibbonIcon('refresh-cw', 'QStorage Sync', () => this.triggerSync()); // MSYN-01
+    this.addRibbonIcon('refresh-cw', 'Aitta Sync', () => this.triggerSync()); // MSYN-01
     this.addCommand({ id: 'sync-now', name: 'Sync Now', callback: () => this.triggerSync() });
     this.addCommand({ id: 'restore-deleted-file', name: RESTORE_COMMAND, callback: async () => {
       await this.flushReinitialize();
       const engine = this.syncEngine;
       if (!engine) {
-        new Notice(this.isConfigured() ? 'QStorage Sync is still starting, try again in a moment' : 'Configure QStorage credentials first');
+        new Notice(this.isConfigured() ? 'Aitta is still starting, try again in a moment' : 'Configure QStorage credentials first');
         return;
       }
       await openTrashRecovery(this.app, engine, async () => {
@@ -307,7 +307,7 @@ export default class QStorageSyncPlugin extends Plugin {
     await this.flushReinitialize();
     if (this.manualPreview) return;
     if (!this.syncEngine) {
-      new Notice(this.isConfigured() ? 'QStorage Sync is still starting, try again in a moment' : 'Configure QStorage credentials first');
+      new Notice(this.isConfigured() ? 'Aitta is still starting, try again in a moment' : 'Configure QStorage credentials first');
       return;
     }
     this.manualPreview = new SyncPreviewModal(this.app, this.syncEngine, this);

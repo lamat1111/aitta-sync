@@ -1,5 +1,5 @@
 /*
- * QStorage Sync Plugin Styles
+ * Aitta Plugin Styles
  * Custom styles for the plugin UI
  */
 
@@ -13,19 +13,19 @@
 }
 
 /* Sync Preview Modal Styles */
-.qstorage-sync-preview,
+.aitta-preview,
 .qstorage-conflict-modal {
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
-.qstorage-sync-preview > h2,
+.aitta-preview > h2,
 .qstorage-conflict-modal > h2 {
   flex: none;
 }
 
-.qstorage-sync-scroll {
+.aitta-scroll {
   min-height: 0;
   overflow: auto;
 }
@@ -34,15 +34,15 @@
   cursor: pointer;
 }
 
-.qstorage-sync-status button[hidden],
-.setting-item.qstorage-sync-pause[hidden] {
+.aitta-status button[hidden],
+.setting-item.aitta-pause[hidden] {
   display: none;
 }
 
-.qstorage-sync-status .setting-item-info,
-.qstorage-sync-file-path,
+.aitta-status .setting-item-info,
+.aitta-file-path,
 .qstorage-conflict-path,
-.qstorage-sync-summary {
+.aitta-summary {
   overflow-wrap: anywhere;
 }
 
@@ -51,36 +51,36 @@
   font-weight: var(--font-semibold);
 }
 
-.qstorage-sync-removals {
+.aitta-removals {
   padding: 0.75em;
   border: 1px solid var(--background-modifier-border);
   border-inline-start: 3px solid var(--text-error);
   border-radius: var(--radius-s);
 }
 
-.qstorage-sync-removals h3 {
+.aitta-removals h3 {
   margin-top: 0;
 }
 
-.qstorage-sync-removals strong {
+.aitta-removals strong {
   display: block;
 }
 
-.qstorage-sync-removals p {
+.aitta-removals p {
   margin: 0.25em 0 0.75em;
 }
 
-.qstorage-sync-removals p:last-child {
+.aitta-removals p:last-child {
   margin-bottom: 0;
 }
 
-.qstorage-sync-loading {
+.aitta-loading {
   text-align: center;
   color: var(--text-muted);
   padding: 2em 0;
 }
 
-.qstorage-sync-error {
+.aitta-error {
   color: var(--text-error);
   background: var(--background-modifier-error);
   padding: 1em;
@@ -88,81 +88,81 @@
   margin: 1em 0;
 }
 
-.qstorage-sync-summary {
+.aitta-summary {
   font-size: 1.1em;
   color: var(--text-accent);
   margin: 1em 0;
   font-weight: 500;
 }
 
-.qstorage-sync-section {
+.aitta-section {
   margin: 1em 0;
   border: 1px solid var(--background-modifier-border);
   border-radius: 4px;
   padding: 0.5em;
 }
 
-.qstorage-sync-section summary {
+.aitta-section summary {
   cursor: pointer;
   font-weight: 500;
   padding: 0.5em;
   user-select: none;
 }
 
-.qstorage-sync-section summary:hover {
+.aitta-section summary:hover {
   background: var(--background-modifier-hover);
   border-radius: 4px;
 }
 
-.qstorage-sync-section-conflict {
+.aitta-section-conflict {
   border-color: var(--background-modifier-error);
 }
 
-.qstorage-sync-section-conflict summary {
+.aitta-section-conflict summary {
   color: var(--text-error);
 }
 
-.qstorage-sync-file-list {
+.aitta-file-list {
   padding: 0.5em 1em;
 }
 
-.qstorage-sync-file-item {
+.aitta-file-item {
   margin: 0.5em 0;
   padding: 0.5em;
   background: var(--background-secondary);
   border-radius: 4px;
 }
 
-.qstorage-sync-file-path {
+.aitta-file-path {
   font-family: var(--font-monospace);
   font-size: 0.9em;
   margin-bottom: 0.25em;
 }
 
-.qstorage-sync-file-reason {
+.aitta-file-reason {
   color: var(--text-muted);
   font-size: 0.85em;
 }
 
-.qstorage-sync-progress {
+.aitta-progress {
   text-align: center;
   padding: 2em 0;
 }
 
-.qstorage-sync-progress-counter {
+.aitta-progress-counter {
   font-size: 1.5em;
   font-weight: 500;
   margin-bottom: 1em;
 }
 
-.qstorage-sync-progress-file {
+.aitta-progress-file {
   font-family: var(--font-monospace);
   font-size: 0.9em;
   color: var(--text-muted);
   word-break: break-all;
 }
 
-.qstorage-sync-buttons {
+.aitta-buttons {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -173,9 +173,9 @@
   border-top: 1px solid var(--background-modifier-border);
 }
 
-.is-mobile .qstorage-sync-buttons button,
-.is-mobile .qstorage-sync-status button,
-.is-mobile .qstorage-sync-section summary {
+.is-mobile .aitta-buttons button,
+.is-mobile .aitta-status button,
+.is-mobile .aitta-section summary {
   min-height: 44px;
 }
 
@@ -232,7 +232,7 @@
 }
 
 /* Mass-deletion confirmation in the sync preview */
-.qstorage-sync-mass-deletion {
+.aitta-mass-deletion {
   margin: 12px 0;
   padding: 8px 12px;
   border-radius: 4px;
@@ -240,7 +240,7 @@
   color: var(--text-normal);
 }
 
-.qstorage-sync-mass-deletion p {
+.aitta-mass-deletion p {
   margin: 0 0 8px 0;
 }
 

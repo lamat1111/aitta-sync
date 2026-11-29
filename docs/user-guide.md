@@ -1,8 +1,8 @@
-# QStorage Sync Plugin - User Guide
+# Aitta - User Guide
 
 ## Overview
 
-QStorage Sync is an Obsidian plugin that backs up and synchronizes your vault data using Quilibrium's QStorage - a decentralized, S3-compatible object storage service. The plugin enables smart bidirectional sync across multiple devices with privacy-first, censorship-resistant storage.
+Aitta is an Obsidian plugin that backs up and synchronizes your vault data using Quilibrium's QStorage - a decentralized, S3-compatible object storage service. The plugin enables smart bidirectional sync across multiple devices with privacy-first, censorship-resistant storage.
 
 **Key Features:**
 - Bidirectional sync with smart timestamp comparison
@@ -34,7 +34,7 @@ See [Installation & Distribution Guide](installation.md) for detailed installati
 
 ## Plugin Settings
 
-Access plugin settings: **Settings → QStorage Sync**
+Access plugin settings: **Settings → Aitta Sync**
 
 ### Connection Settings
 
@@ -259,7 +259,7 @@ For each file, the plugin:
 - On this device, Obsidian's **Settings > Files and links > Deleted files** controls where synced deletions go. Recover files from the system trash or the vault's `.trash/` folder, depending on your choice. Obsidian offers the available options for each device. **Permanently delete** leaves no local trash copy.
 - In QStorage, open your bucket in QConsole and look in `<prefix>.trash/` for deleted copies. New deletions go into a separate folder for each deletion, with the original path inside. **Keep deleted notes in QStorage** defaults to **30 days**, measured from when the copy was written to trash. A sync on each device checks for expired copies at most once every 24 hours. **Forever** disables automatic cleanup on this device. **Don't keep** skips making a new copy and leaves existing trash alone on this device.
 - Use the same retention setting on all devices sharing the prefix. A device set to **30 days** can prune copies in that shared trash even if another device is set to **Forever**. Reserve `<prefix>.trash/` for recovery copies and keep other vault prefixes and unrelated objects outside it. Upgrade other devices before enabling cleanup on a shared prefix. Older versions can overwrite their recovery keys while cleanup is running.
-- When sync keeps a copy that the restore command can open, the deletion notice names the command. On desktop or mobile, open Obsidian's command palette and choose **QStorage Sync: Restore deleted file**. Search by vault path and select the copy you want. Copies are listed newest first with their deletion times when available. If the path is in use, confirm the suggested filename to keep both files. Run **Sync Now** or let auto-sync send the restored file to your other devices.
+- When sync keeps a copy that the restore command can open, the deletion notice names the command. On desktop or mobile, open Obsidian's command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and select the copy you want. Copies are listed newest first with their deletion times when available. If the path is in use, confirm the suggested filename to keep both files. Run **Sync Now** or let auto-sync send the restored file to your other devices.
 - Legacy trash keys can be ambiguous if the original top-level folder name matches the current deletion ID format (a 13-digit timestamp, a hyphen and 32 lowercase hexadecimal characters). Obsidian's recovery command interprets that segment as a deletion ID. For those legacy files, use the full key in QConsole to confirm the original folder.
 
 **First sync on a device:** files on both sides with the same size but different timestamps are compared byte by byte (up to 10 MB each). Larger ones, and any with different content, appear as conflicts so you choose which version to keep.
@@ -270,7 +270,7 @@ For each file, the plugin:
 
 #### Metadata Tracking
 
-**Local metadata** (`sync-state.json` in the plugin folder, `.obsidian/plugins/obsidian-qstorage-sync/`):
+**Local metadata** (`sync-state.json` in the plugin folder, `.obsidian/plugins/aitta-sync/`):
 ```json
 {
   "files": {
@@ -294,7 +294,7 @@ The sync state describes what **this device** last synced with **this bucket and
 
 #### Step 1: Trigger Sync
 
-Choose **Sync Now** or **Review sync** in the plugin settings. You can also open a preview from the ribbon icon or the **QStorage Sync: Sync Now** command.
+Choose **Sync Now** or **Review sync** in the plugin settings. You can also open a preview from the ribbon icon or the **Aitta Sync: Sync Now** command.
 
 #### Step 2: Sync Analysis
 
@@ -507,7 +507,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Steps:**
 1. Install Obsidian on new device
 2. Create new empty vault
-3. Install QStorage Sync plugin
+3. Install the Aitta plugin
 4. Enter **same** QStorage credentials (Access Key, Secret Key, Bucket Name)
 5. Click "Sync Now"
 6. Preview shows all downloads (entire vault)
@@ -518,7 +518,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Important:**
 - Use exact same bucket name and prefix
 - A new device starts without sync history: it downloads what it is missing, never deletes files from QStorage on its first sync, and shows a conflict for any note that already exists locally with different content
-- Do not copy another device's `.obsidian/plugins/obsidian-qstorage-sync/sync-state.json`: if you do, the mass-deletion guard stops the sync and asks you first
+- Do not copy another device's `.obsidian/plugins/aitta-sync/sync-state.json`: if you do, the mass-deletion guard stops the sync and asks you first
 
 ### Workflow 3: Daily Multi-Device Use
 
@@ -569,7 +569,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Example:** Exclude large video folder and private notes
 
 **Steps:**
-1. Go to Settings → QStorage Sync → File Exclusions
+1. Go to Settings → Aitta Sync → File Exclusions
 2. Add exclusion patterns:
    ```
    attachments/videos/**
@@ -677,7 +677,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Symptoms:** Plugin doesn't appear in Community plugins list
 
 **Solutions:**
-1. Verify plugin folder exists: `.obsidian/plugins/obsidian-qstorage-sync/`
+1. Verify plugin folder exists: `.obsidian/plugins/aitta-sync/`
 2. Check required files present: `main.js`, `manifest.json`, `styles.css`
 3. Restart Obsidian completely
 4. Check Obsidian version: Requires v1.0.0+ (see `manifest.json`)
@@ -759,7 +759,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 
 **Solutions:**
 1. **Force Full Sync:** Clears and rebuilds metadata
-2. **Delete local metadata:** `.obsidian/plugins/obsidian-qstorage-sync/sync-state.json`, then restart Obsidian
+2. **Delete local metadata:** `.obsidian/plugins/aitta-sync/sync-state.json`, then restart Obsidian
 3. **Last resort:** Force Full Sync on every device, one device at a time
 
 ## Security & Privacy
@@ -768,7 +768,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 
 **How credentials are stored:**
 - Encrypted via Obsidian's data storage API
-- Stored in: `.obsidian/plugins/qstorage-sync/data.json`
+- Stored in: `.obsidian/plugins/aitta-sync/data.json`
 - Never logged to console or error messages
 - Not included in sync operations
 
@@ -905,7 +905,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 2. Verify credentials in QConsole
 
 **Include in bug report:**
-1. The diagnostic report: **Settings, QStorage Sync, Troubleshooting, Copy diagnostic report**. It contains the plugin and Obsidian versions, the platform, a settings summary, the last sync result and the recent log. Keys, the bucket name and the prefix are removed; file names from the log are included, so read it before posting.
+1. The diagnostic report: **Settings, Aitta Sync, Troubleshooting, Copy diagnostic report**. It contains the plugin and Obsidian versions, the platform, a settings summary, the last sync result and the recent log. Keys, the bucket name and the prefix are removed; file names from the log are included, so read it before posting.
 2. Steps to reproduce
 3. Expected vs actual behavior
 

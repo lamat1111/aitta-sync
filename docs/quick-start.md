@@ -1,4 +1,4 @@
-# QStorage Sync - Quick Start Guide
+# Aitta - Quick Start Guide
 
 Get your Obsidian vault syncing with QStorage in 5 minutes.
 
@@ -18,19 +18,19 @@ Before you start:
 
 ### Option 1: Manual Install
 
-1. Download latest release from [Releases](https://github.com/nickshouse/obsidian-qstorage-sync/releases)
+1. Download latest release from [Releases](https://github.com/nickshouse/aitta-sync/releases)
 2. Extract `main.js`, `manifest.json`, `styles.css` to:
    ```
-   YourVault/.obsidian/plugins/obsidian-qstorage-sync/
+   YourVault/.obsidian/plugins/aitta-sync/
    ```
 3. Restart Obsidian
-4. Enable plugin: **Settings → Community plugins → QStorage Sync** (toggle ON)
+4. Enable plugin: **Settings → Community plugins → Aitta Sync** (toggle ON)
 
 ### Option 2: BRAT (Beta Testing)
 
 1. Install [BRAT plugin](https://github.com/TfTHacker/obsidian42-brat)
 2. Add repo URL in BRAT settings
-3. Enable QStorage Sync in Community plugins
+3. Enable Aitta Sync in Community plugins
 
 ---
 
@@ -38,7 +38,7 @@ Before you start:
 
 ### Step 1: Open Settings
 
-**Settings → QStorage Sync**
+**Settings → Aitta Sync**
 
 ### Step 2: Enter Credentials
 
@@ -77,7 +77,7 @@ Click **"Sync Now"** whenever you want to sync:
 
 Once comfortable with the plugin:
 
-1. **Settings → QStorage Sync**
+1. **Settings → Aitta Sync**
 2. Turn on **Enable Auto-Sync**
 3. Plugin now syncs automatically (3s after you stop typing)
 
@@ -89,7 +89,7 @@ Once comfortable with the plugin:
 
 1. Install Obsidian
 2. Create new empty vault
-3. Install QStorage Sync plugin
+3. Install the Aitta plugin
 4. Enter the access keys and use the same **bucket and prefix** as on the first device
 5. Click **"Sync Now"**
 6. Choose **Apply sync** (downloads everything)
@@ -107,7 +107,7 @@ If versions differ, choose **Resolve conflicts** in the preview. The dialog expl
 
 To exclude files from sync:
 
-1. **Settings → QStorage Sync → File Exclusions**
+1. **Settings → Aitta Sync → File Exclusions**
 2. Add patterns (one per line):
    ```
    *.tmp
@@ -125,9 +125,9 @@ To exclude files from sync:
 
 ## Sync status
 
-Open **Settings > QStorage Sync** to see the current bucket and prefix, the last successful check, and any reason auto-sync paused. Choose **Review sync** after a conflict or a pause for many deletions. The desktop status bar opens the same settings.
+Open **Settings > Aitta Sync** to see the current bucket and prefix, the last successful check, and any reason auto-sync paused. Choose **Review sync** after a conflict or a pause for many deletions. The desktop status bar opens the same settings.
 
-To recover a copy retained in QStorage, open the command palette and choose **QStorage Sync: Restore deleted file**. Search by vault path and pick the deletion date.
+To recover a copy retained in QStorage, open the command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and pick the deletion date.
 
 ---
 
@@ -147,7 +147,7 @@ To recover a copy retained in QStorage, open the command palette and choose **QS
 
 ### Plugin Not Showing Up?
 
-1. Check files are in `.obsidian/plugins/obsidian-qstorage-sync/`
+1. Check files are in `.obsidian/plugins/aitta-sync/`
 2. Verify `main.js` exists and isn't empty
 3. Restart Obsidian completely
 
@@ -203,6 +203,6 @@ Use **Keep both** when you want to preserve both edits.
 - **Sync Now / Review sync** opens a fresh preview.
 - **Retry** checks again after a failed or incomplete sync.
 - **Copy diagnostic report** prepares a redacted report for troubleshooting.
-- **QStorage Sync: Restore deleted file** opens the searchable QStorage trash.
+- **Aitta Sync: Restore deleted file** opens the searchable QStorage trash.
 
 *Last updated: 2026-11-29*

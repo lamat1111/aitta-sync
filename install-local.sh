@@ -44,7 +44,7 @@ for file in "${REQUIRED_FILES[@]}"; do
 done
 
 # Create plugin directory in vault
-PLUGIN_DIR="$VAULT_PATH/.obsidian/plugins/obsidian-qstorage-sync"
+PLUGIN_DIR="$VAULT_PATH/.obsidian/plugins/aitta-sync"
 print_info "Creating plugin directory: $PLUGIN_DIR"
 
 if [ ! -d "$PLUGIN_DIR" ]; then
@@ -65,4 +65,4 @@ print_success "\n✓ Plugin installed successfully!"
 print_info "\nNext steps:"
 print_info "1. Open Obsidian"
 print_info "2. Settings → Community plugins → Reload plugins (or restart Obsidian)"
-print_info "3. Enable 'QStorage Sync' in Community plugins"
+print_info "3. Enable 'Aitta Sync' in Community plugins"

@@ -1,5 +1,5 @@
 import { App, PluginSettingTab, Setting, Notice, type ButtonComponent } from 'obsidian';
-import type QStorageSyncPlugin from './main';
+import type AittaPlugin from './main';
 import { normalizeBucketPrefix, testConnection } from './qstorage-client';
 import { ExclusionEngine } from './exclusion';
 import { logger } from './logger';
@@ -9,7 +9,7 @@ import type { SyncStatusHistory } from './sync-status';
 
 export type RemoteTrashRetention = '30-days' | 'forever' | 'none';
 
-export interface QStorageSyncSettings {
+export interface AittaSettings {
   accessKeyId: string;
   secretAccessKey: string;
   bucketName: string;
@@ -23,7 +23,7 @@ export interface QStorageSyncSettings {
   pullIntervalMinutes: number;  // 0 = only sync on local changes
 }
 
-export const DEFAULT_SETTINGS: QStorageSyncSettings = {
+export const DEFAULT_SETTINGS: AittaSettings = {
   accessKeyId: '',
   secretAccessKey: '',
   bucketName: '',
@@ -36,14 +36,14 @@ export const DEFAULT_SETTINGS: QStorageSyncSettings = {
   pullIntervalMinutes: 5,
 };
 
-export class QStorageSyncSettingTab extends PluginSettingTab {
-  plugin: QStorageSyncPlugin;
+export class AittaSettingTab extends PluginSettingTab {
+  plugin: AittaPlugin;
   private statusRow?: Setting;
   private syncButton?: ButtonComponent;
   private pauseRow?: Setting;
   private pauseButton?: ButtonComponent;
 
-  constructor(app: App, plugin: QStorageSyncPlugin) {
+  constructor(app: App, plugin: AittaPlugin) {
     super(app, plugin);
     this.plugin = plugin;
   }
@@ -105,7 +105,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
     const { containerEl } = this;
 
     containerEl.empty();
-    this.statusRow = new Setting(containerEl).setName('Sync status').setClass('qstorage-sync-status')
+    this.statusRow = new Setting(containerEl).setName('Sync status').setClass('aitta-status')
       .addButton(button => {
         this.syncButton = button.setCta().onClick(() => this.plugin.triggerSync());
       });
@@ -256,7 +256,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Keep deleted notes in QStorage')
-      .setDesc('Use QStorage Sync: Restore deleted file in the command palette to recover retained copies. Obsidian’s Deleted files setting controls where local deleted files go.')
+      .setDesc('Use Aitta Sync: Restore deleted file in the command palette to recover retained copies. Obsidian’s Deleted files setting controls where local deleted files go.')
       .addDropdown(dropdown => dropdown
         .addOption('30-days', '30 days')
         .addOption('forever', 'Forever')
@@ -341,7 +341,7 @@ export class QStorageSyncSettingTab extends PluginSettingTab {
           );
 
         this.pauseRow = new Setting(containerEl)
-          .setClass('qstorage-sync-pause')
+          .setClass('aitta-pause')
           .setDesc('Sync Now is available while auto-sync is paused.')
           .addButton(button => {
             this.pauseButton = button.onClick(() => this.plugin.setAutoSyncPaused(!this.plugin.settings.autoSyncPaused));

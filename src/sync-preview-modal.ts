@@ -7,7 +7,7 @@
  */
 
 import { App, Modal, Notice, Platform } from 'obsidian';
-import type QStorageSyncPlugin from './main';
+import type AittaPlugin from './main';
 import type { PreviewDeletionPolicy, SyncEngine } from './sync-engine';
 import type { SyncPlan, ConflictResolution } from './sync-types';
 import { ConflictResolutionModal } from './conflict-modal';
@@ -43,7 +43,7 @@ function remoteRecovery(plan: SyncPlan, retention: RemoteTrashRetention): string
   if (retention === 'none') return 'QStorage keeps no trash copy.';
   const availability = retention === 'forever' ? 'with no expiry' : 'for 30 days';
   const unsupported = plan.deletions.filter(action => !isRecoverablePath(action.remotePath ?? action.path)).length;
-  const restore = `Recover with QStorage Sync: ${RESTORE_COMMAND}.`;
+  const restore = `Recover with Aitta Sync: ${RESTORE_COMMAND}.`;
   if (unsupported === 0) return `QStorage keeps copies ${availability}. ${restore}`;
   const consoleHelp = `Use QConsole for ${plural(unsupported, 'path')} that the restore command cannot open.`;
   return `QStorage keeps copies ${availability}. ${unsupported < plan.deletions.length ? restore + ' ' : ''}${consoleHelp}`;
@@ -59,7 +59,7 @@ export class SyncPreviewModal extends Modal {
   private retryOnClose = false;
   private deletionPolicy!: PreviewDeletionPolicy;
 
-  constructor(app: App, private syncEngine: SyncEngine, private plugin: QStorageSyncPlugin) {
+  constructor(app: App, private syncEngine: SyncEngine, private plugin: AittaPlugin) {
     super(app);
   }
 
@@ -68,9 +68,9 @@ export class SyncPreviewModal extends Modal {
     this.plugin.setManualActivity('checking');
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.addClass('qstorage-sync-preview');
+    contentEl.addClass('aitta-preview');
     contentEl.createEl('h2', { text: 'Sync preview' });
-    const loadingEl = contentEl.createDiv({ cls: 'qstorage-sync-loading', text: 'Checking for changes…' });
+    const loadingEl = contentEl.createDiv({ cls: 'aitta-loading', text: 'Checking for changes…' });
 
     try {
       const plan = await this.syncEngine.analyze();
@@ -114,17 +114,17 @@ export class SyncPreviewModal extends Modal {
   }
 
   private renderPreview(contentEl: HTMLElement, plan: SyncPlan) {
-    const containerEl = contentEl.createDiv({ cls: 'qstorage-sync-scroll' });
+    const containerEl = contentEl.createDiv({ cls: 'aitta-scroll' });
     const totalChanges = countChanges(plan);
     if (totalChanges === 0 && plan.conflicts.length === 0) {
-      containerEl.createDiv({ cls: 'qstorage-sync-summary', text: 'Everything is up to date' });
-      const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+      containerEl.createDiv({ cls: 'aitta-summary', text: 'Everything is up to date' });
+      const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
       buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
       return;
     }
 
     if (plan.deletions.length || plan.localDeletions.length) {
-      const removals = containerEl.createDiv({ cls: 'qstorage-sync-removals' });
+      const removals = containerEl.createDiv({ cls: 'aitta-removals' });
       removals.createEl('h3', { text: 'Planned removals' });
       removals.createEl('strong', { text: `${plural(plan.deletions.length, 'file')} from QStorage` });
       if (plan.deletions.length) removals.createEl('p', { text: remoteRecovery(plan, this.deletionPolicy.remoteTrashRetention) });
@@ -138,9 +138,9 @@ export class SyncPreviewModal extends Modal {
       plan.downloads.length > 0 ? plural(plan.downloads.length, 'download') : '',
       plan.conflicts.length > 0 ? plural(plan.conflicts.length, 'conflict') : '',
     ].filter(Boolean).join(', ');
-    if (summary) containerEl.createDiv({ cls: 'qstorage-sync-summary', text: summary });
+    if (summary) containerEl.createDiv({ cls: 'aitta-summary', text: summary });
 
-    const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+    const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
     buttons.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
     const proceedButton = buttons.createEl('button', { text: plan.conflicts.length > 0 ? 'Resolve conflicts' : 'Apply sync' });
     proceedButton.addClass('mod-cta');
@@ -148,7 +148,7 @@ export class SyncPreviewModal extends Modal {
 
     if (plan.massDeletion) {
       const deleteCount = plan.deletions.length + plan.localDeletions.length;
-      const warning = containerEl.createDiv({ cls: 'qstorage-sync-mass-deletion' });
+      const warning = containerEl.createDiv({ cls: 'aitta-mass-deletion' });
       warning.createEl('p', {
         text: `This sync would delete ${plural(deleteCount, 'file')} (QStorage has ${plan.remoteFileCount}, this vault has ${plan.localFileCount}). ` +
           'If you did not mean to delete them, cancel and check that the vault and bucket settings are right.',
@@ -190,17 +190,17 @@ export class SyncPreviewModal extends Modal {
     collapsedByDefault: boolean,
     highlight = false
   ) {
-    const details = containerEl.createEl('details', { cls: 'qstorage-sync-section' });
+    const details = containerEl.createEl('details', { cls: 'aitta-section' });
     if (!collapsedByDefault && count <= 12) details.setAttribute('open', '');
-    if (highlight) details.addClass('qstorage-sync-section-conflict');
+    if (highlight) details.addClass('aitta-section-conflict');
     details.createEl('summary', { text: `${title} (${count})` });
 
     if (files.length > 0) {
-      const fileList = details.createDiv({ cls: 'qstorage-sync-file-list' });
+      const fileList = details.createDiv({ cls: 'aitta-file-list' });
       for (const file of files) {
-        const item = fileList.createDiv({ cls: 'qstorage-sync-file-item' });
-        item.createDiv({ cls: 'qstorage-sync-file-path', text: file.path });
-        item.createDiv({ cls: 'qstorage-sync-file-reason', text: file.reason });
+        const item = fileList.createDiv({ cls: 'aitta-file-item' });
+        item.createDiv({ cls: 'aitta-file-path', text: file.path });
+        item.createDiv({ cls: 'aitta-file-reason', text: file.reason });
       }
     }
   }
@@ -226,9 +226,9 @@ export class SyncPreviewModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.createEl('h2', { text: 'Syncing...' });
-    const progress = contentEl.createDiv({ cls: 'qstorage-sync-progress' });
-    const counterEl = progress.createDiv({ cls: 'qstorage-sync-progress-counter' });
-    const fileEl = progress.createDiv({ cls: 'qstorage-sync-progress-file' });
+    const progress = contentEl.createDiv({ cls: 'aitta-progress' });
+    const counterEl = progress.createDiv({ cls: 'aitta-progress-counter' });
+    const fileEl = progress.createDiv({ cls: 'aitta-progress-file' });
 
     try {
       await this.plugin.flushReinitialize();
@@ -316,8 +316,8 @@ export class SyncPreviewModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.createEl('h2', { text: 'Sync needs attention' });
-    const problems = contentEl.createDiv({ cls: 'qstorage-sync-scroll' });
-    problems.createDiv({ cls: 'qstorage-sync-summary', text: summary });
+    const problems = contentEl.createDiv({ cls: 'aitta-scroll' });
+    problems.createDiv({ cls: 'aitta-summary', text: summary });
     if (errors.length > 0) {
       this.renderSection(problems, 'Failed', errors.length, errors.map(e => ({ path: e.path, reason: e.error })), false, true);
     }
@@ -327,7 +327,7 @@ export class SyncPreviewModal extends Modal {
     if (unreadable.length > 0) {
       this.renderSection(problems, 'Could not be checked', unreadable.length, this.unreadableItems(unreadable, duplicateNames), false, true);
     }
-    const buttons = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+    const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
     buttons.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
     buttons.createEl('button', { text: 'Copy diagnostic report' })
       .addEventListener('click', () => void copyDiagnosticReport(this.app, this.plugin));

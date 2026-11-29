@@ -33,7 +33,7 @@ foreach ($file in $requiredFiles) {
 }
 
 # Create plugin directory in vault
-$pluginDir = Join-Path $VaultPath ".obsidian\plugins\obsidian-qstorage-sync"
+$pluginDir = Join-Path $VaultPath ".obsidian\plugins\aitta-sync"
 Write-Info "Creating plugin directory: $pluginDir"
 
 if (-not (Test-Path $pluginDir)) {
@@ -60,7 +60,7 @@ try {
     Write-Info "`nNext steps:"
     Write-Info "1. Open Obsidian"
     Write-Info "2. Settings → Community plugins → Reload plugins (or restart Obsidian)"
-    Write-Info "3. Enable 'QStorage Sync' in Community plugins"
+    Write-Info "3. Enable 'Aitta Sync' in Community plugins"
 
 } catch {
     Write-Error "Error copying files: $_"

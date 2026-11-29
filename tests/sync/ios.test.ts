@@ -172,7 +172,7 @@ test('sync history saved under an NFD name still counts after the update', async
   await sync(A); tick();
 
   // Rewrite the saved state as an older version on a Mac would have keyed it.
-  const statePath = '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json';
+  const statePath = '.obsidian/plugins/aitta-sync/sync-state.json';
   const state = JSON.parse(pc.text(statePath)!);
   state.files[NOTE_NFD] = { ...state.files[NOTE_NFC], path: NOTE_NFD };
   delete state.files[NOTE_NFC];

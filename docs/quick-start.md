@@ -8,9 +8,11 @@ Get your Obsidian vault syncing with QStorage in 5 minutes.
 
 Before you start:
 
-1. **QStorage Account** - Sign up at [QConsole](https://console.quilibrium.com)
-2. **Create a Bucket** - In QConsole, create a new bucket (e.g., `my-obsidian-vault`)
-3. **Get Credentials** - Copy your Access Key ID and Secret Access Key
+1. Sign in to [QConsole](https://console.quilibrium.com) and create a dedicated private bucket for your Obsidian vault, such as `my-obsidian-vault`.
+2. Create a dedicated IAM user in QConsole for Aitta Sync. Attach a policy that allows the user to list only that bucket and to read, write, and delete objects within it.
+3. Generate an access key for that IAM user. Enter its Access Key ID, Secret Access Key, and bucket name in Aitta Sync settings.
+
+The plugin reads these values from Obsidian settings. Developers running `npm run test:live` use `.env` in the project root with `QSTORAGE_ACCESS_KEY_ID`, `QSTORAGE_SECRET_ACCESS_KEY`, and `QSTORAGE_TEST_BUCKET`. Use a separate test bucket and credentials scoped to it.
 
 ---
 

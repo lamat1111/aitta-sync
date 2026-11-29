@@ -33,6 +33,43 @@ test('manual preview reports completed timestamp checks as it builds the plan', 
   assert.deepEqual(count(plan), NO_CHANGES);
 });
 
+test('approved manual sync reports the recheck, file progress, verification, and finalization', async () => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  vault.edit('existing.md', 'existing');
+  const device = await makeDevice(s3, vault);
+  await sync(device);
+  vault.edit('new.md', 'new');
+  const preview = await device.analyze();
+  let attempts = 0;
+  s3.dropPut = key => key === 'vault/new.md' && ++attempts === 1;
+
+  const updates: string[] = [];
+  const { result } = await device.executePreviewed(preview, null, update => {
+    switch (update.stage) {
+      case 'recheck':
+        updates.push(update.progress.stage === 'timestamps'
+          ? `timestamps ${update.progress.done}/${update.progress.total}`
+          : update.progress.stage);
+        break;
+      case 'apply':
+        updates.push(`${update.path} ${update.done}/${update.total}`);
+        break;
+      case 'retry':
+        updates.push(`retry ${update.count} upload on attempt ${update.attempt}`);
+        break;
+      default:
+        updates.push(update.stage);
+    }
+  });
+  assert.deepEqual(updates, [
+    'recovery', 'local', 'remote', 'plan', 'finish',
+    'new.md 0/1', 'new.md 1/1', 'verify', 'retry 1 upload on attempt 1', 'verify', 'finish',
+  ]);
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(result.errors, []);
+});
+
 for (const honorsMtime of [true, false]) {
   test(`a downloaded file is not re-uploaded on the next sync (mtime option ${honorsMtime ? 'honoured' : 'ignored'})`, async () => {
     const s3 = new FakeS3();

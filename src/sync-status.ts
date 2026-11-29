@@ -17,15 +17,15 @@ export function syncStatusLabel(
   error?: string
 ): string {
   if (!configured) return 'Not configured';
-  if (history?.pauseReason === 'conflicts') return 'Auto-sync paused: conflicts need review';
-  if (history?.pauseReason === 'mass-deletion') return 'Auto-sync paused: many deletions need review';
-  if (history?.pauseReason === 'remote-missing') return 'Auto-sync paused: files missing from QStorage need review';
   if (activity === 'checking') return 'Checking vault and QStorage…';
   if (activity === 'pausing') return 'Pausing…';
   if (activity === 'stopping') return 'Stopping…';
   if (activity) return 'Syncing…';
-  if (paused) return 'Auto-sync paused';
   if (error) return 'Sync needs attention';
+  if (history?.pauseReason === 'conflicts') return 'Auto-sync paused: conflicts need review';
+  if (history?.pauseReason === 'mass-deletion') return 'Auto-sync paused: many deletions need review';
+  if (history?.pauseReason === 'remote-missing') return 'Auto-sync paused: files missing from QStorage need review';
+  if (paused) return 'Auto-sync paused';
   if (history?.changesPending) return 'Changes ready to review';
   return history?.lastCheckedAt ? 'Up to date' : 'Ready to sync';
 }

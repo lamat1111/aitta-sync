@@ -12,12 +12,23 @@ export class SyncStatusBar {
     this.item.addEventListener('keydown', this.onKeyDown);
   }
 
-  render(status: { label: string; lastCheckedAt?: number; error?: string }): void {
-    this.item.setText(`QSync: ${status.label}`);
+  render(status: {
+    label: string;
+    lastCheckedAt?: number;
+    error?: string;
+    pauseDetail?: string;
+    manualProgress?: { stage: string; count?: string };
+    manualResult?: { summary: string };
+  }): void {
+    const label = `Aitta: ${status.label}`;
+    if (this.item.textContent !== label) this.item.setText(label);
     const lastCheck = status.lastCheckedAt
       ? `Last successful check: ${new Date(status.lastCheckedAt).toLocaleString()}`
       : 'No successful check yet';
-    this.item.title = [status.label, lastCheck, status.error].filter(Boolean).join('\n');
+    this.item.title = [
+      status.label, status.manualProgress?.stage, status.manualProgress?.count,
+      status.error, status.manualResult?.summary, status.pauseDetail, lastCheck,
+    ].filter(Boolean).join('\n');
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {

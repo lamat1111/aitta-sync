@@ -258,7 +258,7 @@ test('a no-change manual sync prunes expired trash', async t => {
   const device = await makeDevice(s3, new FakeVault());
   const plugin = {
     settings: {}, syncEngine: device,
-    setManualActivity() {}, recordSync() {}, markSuccessfulCheck() {},
+    setManualActivity() {}, recordSync() {}, markSuccessfulCheck() {}, rememberManualResult() {},
   };
   const modal = new SyncPreviewModal({ vault: new FakeVault() } as any, device, plugin as any);
   const element = {

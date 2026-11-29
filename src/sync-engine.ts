@@ -39,6 +39,15 @@ const MAX_MISSING_UPLOAD_RETRIES = 3;
 const UNVERIFIED_UPLOAD = 'QStorage could not confirm the new upload. The local file was kept for the next sync.';
 
 type ProgressCallback = (current: string, done: number, total: number) => void;
+type ApplyPhase =
+  | { stage: 'verify' | 'finish' }
+  | { stage: 'retry'; count: number; attempt: number; maxAttempts: number };
+
+export type PreviewProgress =
+  | { stage: 'recheck'; progress: AnalysisProgress }
+  | { stage: 'apply'; path: string; done: number; total: number }
+  | ApplyPhase;
+
 type UploadMetadata = UploadReceipt & { localMtime: number; remoteMtime: number; size: number };
 type UploadVerification = Omit<UploadMetadata, 'localMtime'>;
 
@@ -92,6 +101,7 @@ export class SyncEngine {
   private bucketName = '';
   private prefix = '';
 
+  private inventories = new WeakMap<SyncPlan, ReadonlyMap<string, string>>();
   private compareCache: ContentCompareCache = new Map();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = false;
@@ -128,7 +138,7 @@ export class SyncEngine {
     const pluginDir = this.plugin.manifest?.dir
       ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest?.id ?? 'aitta-sync'}`;
     const staging = `${pluginDir}/${DOWNLOAD_STAGING_DIR}`;
-    this.exclusionEngine = new ExclusionEngine({ userPatterns }, staging);
+    this.exclusionEngine = new ExclusionEngine({ userPatterns }, staging, pluginDir, this.plugin.app.vault.configDir);
     this.downloadWriter = new DownloadWriter(this.adapter, staging);
 
     this.metadataManager = new SyncMetadataManager(this.plugin, () => `${this.bucketName}/${this.prefix}`);
@@ -163,8 +173,13 @@ export class SyncEngine {
     return run;
   }
 
-  analyze(onProgress?: (progress: AnalysisProgress) => void): Promise<SyncPlan> {
-    return this.runExclusive(() => this.analyzeUnlocked(undefined, onProgress));
+  analyze(onProgress?: (progress: AnalysisProgress) => void, scope?: ReadonlySet<string>): Promise<SyncPlan> {
+    return this.runExclusive(async () => {
+      const plan = await this.analyzeUnlocked(undefined, onProgress, scope);
+      // Removal approval needs the full deletion count and confirmation UI.
+      if (scope && (plan.deletions.length || plan.localDeletions.length)) return this.analyzeUnlocked(undefined, onProgress);
+      return plan;
+    });
   }
 
   listTrashCopies(): Promise<TrashCopy[]> {
@@ -316,12 +331,22 @@ export class SyncEngine {
   executePreviewed(
     previewed: SyncPlan,
     resolutions: ConflictResolution[] | null,
-    onProgress?: ProgressCallback,
+    onProgress?: (progress: PreviewProgress) => void,
     deletionPolicy?: PreviewDeletionPolicy,
     keepLocalCopies = false,
   ): Promise<{ result: SyncResult; conflictResult: ConflictResult | null; keptLocally: number }> {
     return this.runExclusive(async () => {
-      const fresh = await this.analyzeUnlocked();
+      const before = this.inventories.get(previewed);
+      const scope = before && !previewed.deletions.length && !previewed.localDeletions.length
+        ? new Set([...previewed.uploads, ...previewed.downloads, ...previewed.conflicts].map(action => action.path)
+          .concat(previewed.unreadable, previewed.staleMetadata))
+        : undefined;
+      const fresh = await this.analyzeUnlocked(undefined, progress => onProgress?.({ stage: 'recheck', progress }), scope, before);
+      const after = this.inventories.get(fresh);
+      const sameVersion = (old: SyncAction, now: SyncAction) => old.type === now.type
+        && old.localMtime === now.localMtime && old.remoteMtime === now.remoteMtime
+        && localPathOf(old) === localPathOf(now) && remotePathOf(old) === remotePathOf(now)
+        && (!before || before.get(old.path) === after?.get(now.path));
       const skipped: Array<{ path: string; reason: string }> = [];
 
       const freshByPath = new Map<string, SyncAction>();
@@ -334,14 +359,10 @@ export class SyncEngine {
         for (const action of list) {
           unreviewed.delete(action.path);
           const now = freshByPath.get(action.path);
-          const sameLocalVersion = now && (
-            now.type !== 'delete_local' ||
-            (localPathOf(now) === localPathOf(action) && now.localMtime === action.localMtime)
-          );
-          if (now && now.type === action.type && sameLocalVersion) {
+          if (now && sameVersion(action, now)) {
             kept.push(now);
           } else {
-            skipped.push({ path: action.path, reason: 'changed since the preview; run Sync again' });
+            skipped.push({ path: action.path, reason: 'changed after your review; review it again' });
           }
         }
         return kept;
@@ -364,28 +385,35 @@ export class SyncEngine {
         plan.localDeletions = [];
       }
 
-      let conflictResult: ConflictResult | null = null;
-      if (resolutions && resolutions.length > 0) {
-        const stillConflicting: ConflictResolution[] = [];
-        for (const r of resolutions) {
-          unreviewed.delete(r.path);
-          const now = freshByPath.get(r.path);
-          if (now && now.type === 'conflict') {
-            stillConflicting.push({ ...r, localPath: now.localPath, remotePath: now.remotePath });
-          } else {
-            skipped.push({ path: r.path, reason: 'conflict changed since the preview; run Sync again' });
-          }
+      const stillConflicting: ConflictResolution[] = [];
+      for (const r of resolutions ?? []) {
+        unreviewed.delete(r.path);
+        const now = freshByPath.get(r.path);
+        const original = previewed.conflicts.find(action => action.path === r.path);
+        if (original && now && sameVersion(original, now)) {
+          stillConflicting.push({ ...r, localPath: now.localPath, remotePath: now.remotePath });
+        } else {
+          skipped.push({ path: r.path, reason: 'conflict changed after your review; review it again' });
         }
-        conflictResult = await this.executeConflictResolutionsUnlocked(stillConflicting, onProgress);
       }
 
-      for (const path of unreviewed) skipped.push({ path, reason: 'new change since the preview; review a fresh plan' });
+      for (const path of unreviewed) skipped.push({ path, reason: 'changed after your review; review it again' });
 
-      const offset = resolutions?.length ?? 0;
-      const result = await this.executePlanUnlocked(plan, (current, done, total) =>
-        onProgress?.(current, offset + done, offset + total), deletionPolicy
+      const conflictCount = stillConflicting.length;
+      const total = conflictCount + plan.uploads.length + plan.downloads.length
+        + plan.deletions.length + plan.localDeletions.length;
+      const reportFile = (path: string, done: number) => onProgress?.({ stage: 'apply', path, done, total });
+      const conflictResult = resolutions?.length
+        ? await this.executeConflictResolutionsUnlocked(stillConflicting, reportFile)
+        : null;
+      const result = await this.executePlanUnlocked(plan, (path, done) => reportFile(path, conflictCount + done),
+        deletionPolicy, undefined, onProgress,
       );
-      result.skipped.unshift(...skipped);
+      const changedConflicts = new Set(resolutions?.map(r => r.path));
+      for (const item of skipped) {
+        if (conflictResult && changedConflicts.has(item.path)) conflictResult.skipped.push(item);
+        else result.skipped.push(item);
+      }
       return { result, conflictResult, keptLocally: keepLocalCopies ? localDeletions.length : 0 };
     });
   }
@@ -468,6 +496,8 @@ export class SyncEngine {
   private async analyzeUnlocked(
     shouldStop?: () => boolean,
     onProgress?: (progress: AnalysisProgress) => void,
+    scope?: ReadonlySet<string>,
+    previousInventory?: ReadonlyMap<string, string>,
   ): Promise<SyncPlan> {
     if (!this.exclusionEngine) throw new Error('SyncEngine not initialized');
     onProgress?.({ stage: 'recovery' });
@@ -480,7 +510,8 @@ export class SyncEngine {
       this.compareCache,
       () => this.stopping || Boolean(shouldStop?.()),
     );
-    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress);
+    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress, scope, previousInventory);
+    this.inventories.set(plan, analyzer.inventory);
     onProgress?.({ stage: 'finish' });
 
     // Files identical on both sides without history (new device, Force Full
@@ -630,6 +661,7 @@ export class SyncEngine {
     onProgress?: ProgressCallback,
     deletionPolicy?: PreviewDeletionPolicy,
     shouldStop?: () => boolean,
+    onPhase?: (progress: ApplyPhase) => void,
   ): Promise<SyncResult> {
     const transferManager = this.requireTransfer();
     const metadataManager = this.requireMetadata();
@@ -691,10 +723,10 @@ export class SyncEngine {
     })), 3);
 
     if (newUploads.size > 0) {
-      onProgress?.('Verifying new uploads in QStorage…', done, total);
+      onPhase?.({ stage: 'verify' });
       let missing = await this.verifyNewUploads(newUploads, recordUpload, result.errors);
       for (let attempt = 1; missing.size && attempt <= MAX_MISSING_UPLOAD_RETRIES && !stopped(); attempt++) {
-        onProgress?.(`Retrying ${missing.size} missing uploads in QStorage (${attempt}/${MAX_MISSING_UPLOAD_RETRIES})…`, done, total);
+        onPhase?.({ stage: 'retry', count: missing.size, attempt, maxAttempts: MAX_MISSING_UPLOAD_RETRIES });
         const retried = new Map<SyncAction, UploadMetadata>();
         await transferManager.executeWithConcurrency([...missing].map(([action, metadata]) => async () => {
           if (stopped()) return;
@@ -719,6 +751,7 @@ export class SyncEngine {
           }
         }), 2);
         for (const action of retried.keys()) missing.delete(action);
+        if (retried.size > 0) onPhase?.({ stage: 'verify' });
         const stillMissing = await this.verifyNewUploads(retried, recordUpload, result.errors);
         for (const [action, metadata] of stillMissing) missing.set(action, metadata);
       }
@@ -804,6 +837,7 @@ export class SyncEngine {
       })();
     }
 
+    onPhase?.({ stage: 'finish' });
     for (const path of plan.staleMetadata) {
       metadataManager.removeFileMetadata(path);
     }

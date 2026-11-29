@@ -1,4 +1,5 @@
-import { Plugin, Notice, Platform } from 'obsidian';
+import { Plugin, Notice, Platform, addIcon } from 'obsidian';
+import { AITTA_ICON_ID, AITTA_ICON_SVG } from './icon';
 import { AittaSettings, DEFAULT_SETTINGS, AittaSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
 import { SyncPreviewModal } from './sync-preview-modal';
@@ -77,7 +78,8 @@ export default class AittaPlugin extends Plugin {
     this.refreshSyncStatus();
     this.autoSyncManager.setPollInterval(this.settings.pullIntervalMinutes);
 
-    this.addRibbonIcon('refresh-cw', 'Aitta Sync', () => this.triggerSync()); // MSYN-01
+    addIcon(AITTA_ICON_ID, AITTA_ICON_SVG);
+    this.addRibbonIcon(AITTA_ICON_ID, 'Aitta Sync', () => this.triggerSync()); // MSYN-01
     this.addCommand({ id: 'sync-now', name: 'Sync Now', callback: () => this.triggerSync() });
     this.addCommand({ id: 'restore-deleted-file', name: RESTORE_COMMAND, callback: async () => {
       await this.flushReinitialize();

@@ -38,7 +38,7 @@ Write-Info "Creating plugin directory: $pluginDir"
 
 if (-not (Test-Path $pluginDir)) {
     New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
-    Write-Success "✓ Created plugin directory"
+    Write-Success "OK: Created plugin directory"
 } else {
     Write-Info "Plugin directory already exists"
 }
@@ -48,18 +48,18 @@ Write-Info "Copying plugin files..."
 
 try {
     Copy-Item "dist\main.js" -Destination $pluginDir -Force
-    Write-Success "✓ Copied main.js"
+    Write-Success "OK: Copied main.js"
 
     Copy-Item "dist\manifest.json" -Destination $pluginDir -Force
-    Write-Success "✓ Copied manifest.json"
+    Write-Success "OK: Copied manifest.json"
 
     Copy-Item "dist\styles.css" -Destination $pluginDir -Force
-    Write-Success "✓ Copied styles.css"
+    Write-Success "OK: Copied styles.css"
 
-    Write-Success "`n✓ Plugin installed successfully!"
+    Write-Success "`nOK: Plugin installed successfully!"
     Write-Info "`nNext steps:"
     Write-Info "1. Open Obsidian"
-    Write-Info "2. Settings → Community plugins → Reload plugins (or restart Obsidian)"
+    Write-Info "2. Settings -> Community plugins -> Reload plugins (or restart Obsidian)"
     Write-Info "3. Enable 'Aitta Sync' in Community plugins"
 
 } catch {

@@ -58,7 +58,7 @@ Click **"Test Connection"**
 
 Click **"Sync Now"**
 1. Review preview (shows what will upload)
-2. Click **"Proceed"**
+2. Choose **Apply sync**
 3. Wait for sync to complete
 4. Done! Your vault is backed up
 
@@ -71,14 +71,14 @@ Click **"Sync Now"**
 Click **"Sync Now"** whenever you want to sync:
 - Before switching devices
 - After making important changes
-- When you see "Sync needed" in status bar
+- From the **Sync status** row in settings
 
 ### Enable Auto-Sync (Optional)
 
 Once comfortable with the plugin:
 
 1. **Settings → QStorage Sync**
-2. Toggle **"Enable automatic sync on file change"** ON
+2. Turn on **Enable Auto-Sync**
 3. Plugin now syncs automatically (3s after you stop typing)
 
 ---
@@ -90,37 +90,16 @@ Once comfortable with the plugin:
 1. Install Obsidian
 2. Create new empty vault
 3. Install QStorage Sync plugin
-4. Enter **same credentials** (Access Key, Secret Key, Bucket Name)
+4. Enter the access keys and use the same **bucket and prefix** as on the first device
 5. Click **"Sync Now"**
-6. Click **"Proceed"** (downloads everything)
+6. Choose **Apply sync** (downloads everything)
 7. Your entire vault is now synced!
 
 ---
 
 ## Handling Conflicts
 
-If you edit the same file on 2 devices before syncing:
-
-### Conflict Modal Appears
-
-```
-notes/example.md
-  Local:  Modified 2 hours ago
-  Remote: Modified 30 minutes ago
-
-◉ Keep Newer (Recommended)
-○ Keep Local
-○ Keep Remote
-○ Keep Both
-```
-
-**Choose an option:**
-- **Keep Newer** - Automatically uses most recent (recommended)
-- **Keep Local** - Use your local version
-- **Keep Remote** - Use the version from QStorage
-- **Keep Both** - Save both as separate files
-
-Click **"Continue"** and sync proceeds.
+If versions differ, choose **Resolve conflicts** in the preview. The dialog explains why each file needs review. **Keep both** starts selected, saving the QStorage version as a separate conflict copy. You can choose a single version for any file before clicking **Apply sync**.
 
 ---
 
@@ -144,18 +123,11 @@ To exclude files from sync:
 
 ---
 
-## Status Bar
+## Sync status
 
-Bottom-right corner shows current status:
+Open **Settings > QStorage Sync** to see the current bucket and prefix, the last successful check, and any reason auto-sync paused. Choose **Review sync** after a conflict or a pause for many deletions. The desktop status bar opens the same settings.
 
-| Icon | Meaning |
-|------|---------|
-| `Synced ✓` | Everything up to date |
-| `Syncing...` | Sync in progress |
-| `⚠ Conflicts` | Need to resolve conflicts |
-| `⚠ Error` | Click for details |
-
-**Click status bar** to open settings.
+To recover a copy retained in QStorage, open the command palette and choose **QStorage Sync: Restore deleted file**. Search by vault path and pick the deletion date.
 
 ---
 
@@ -194,15 +166,13 @@ Bottom-right corner shows current status:
 - Try manual sync before enabling auto-sync
 - Verify sync works on one device before adding more
 
-### 2. Always Wait for "Synced ✓"
-- Don't close Obsidian mid-sync
-- Wait for status bar to show "Synced ✓"
-- Especially important before switching devices
+### 2. Wait for the sync to finish
 
-### 3. Resolve Conflicts Promptly
-- Don't ignore conflict notifications
-- "Keep Newer" is usually safe
-- Use "Keep Both" if unsure
+Check for **Up to date** before closing Obsidian or switching devices.
+
+### 3. Review conflicts
+
+Use **Keep both** when you want to preserve both edits.
 
 ### 4. Exclude Large Files
 - Videos, large PDFs can slow sync
@@ -228,42 +198,11 @@ Bottom-right corner shows current status:
 
 ---
 
-## Quick Reference Card
+## Quick reference
 
-```
-┌─────────────────────────────────────────────────┐
-│ ESSENTIAL COMMANDS                              │
-├─────────────────────────────────────────────────┤
-│ Sync Now:          Click button or status bar  │
-│ Test Connection:   Settings → Test Connection  │
-│ Auto-Sync:         Toggle in settings          │
-│ Pause Sync:        Pause Auto-Sync button      │
-│ Force Full Sync:   Advanced → Force Full Sync  │
-├─────────────────────────────────────────────────┤
-│ STATUS BAR ICONS                                │
-├─────────────────────────────────────────────────┤
-│ ✓ Synced          Everything up to date        │
-│ 🔄 Syncing...      In progress                  │
-│ ⚠ Conflicts       Need resolution              │
-│ ⚠ Error           Click for details            │
-├─────────────────────────────────────────────────┤
-│ CONFLICT RESOLUTION                             │
-├─────────────────────────────────────────────────┤
-│ Keep Newer:        Use most recent (safe)       │
-│ Keep Local:        Use your version             │
-│ Keep Remote:       Use QStorage version         │
-│ Keep Both:         Save both copies             │
-├─────────────────────────────────────────────────┤
-│ EXCLUSION PATTERNS                              │
-├─────────────────────────────────────────────────┤
-│ *.tmp              Exclude temp files           │
-│ folder/**          Exclude entire folder        │
-│ *.log              Exclude log files            │
-│ drafts/*.md        Exclude drafts folder        │
-└─────────────────────────────────────────────────┘
-```
+- **Sync Now / Review sync** opens a fresh preview.
+- **Retry** checks again after a failed or incomplete sync.
+- **Copy diagnostic report** prepares a redacted report for troubleshooting.
+- **QStorage Sync: Restore deleted file** opens the searchable QStorage trash.
 
----
-
-_Last updated: 2026-02-12_
-_For detailed information, see [Complete User Guide](user-guide.md)_
+*Last updated: 2026-11-29*

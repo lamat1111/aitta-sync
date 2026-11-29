@@ -87,7 +87,7 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 
 - Never restore or share sync metadata between devices. Another device's history makes this device's missing files look deleted.
 - After writing a file to the vault, record the mtime read back with `stat`, never the remote mtime.
-- An edit always wins over a deletion. Deletions are recoverable: local files go to the vault `.trash/`, remote objects are copied to `<prefix>.trash/` before deletion.
+- An edit always wins over a deletion. Local deletions follow Obsidian's Deleted files setting. Remote deletions copy to `<prefix>.trash/` first unless retention is disabled. Daily cleanup in 30-day mode checks the exact trash prefix and the object's LastModified before deleting.
 - Without sync history, never overwrite: identical files are adopted into metadata, differing ones become conflicts.
 - A file that cannot be checked (failed stat or HEAD) is left alone and reported, never treated as missing.
 - Every destructive or overwriting action re-checks the file right before acting and skips if it changed since analysis.

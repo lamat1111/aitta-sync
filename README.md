@@ -10,7 +10,9 @@
 Sync your Obsidian vault across devices on QStorage, Quilibrium's decentralized storage with built-in encryption. Review changes before applying them, or enable auto-sync after the first manual sync.
 
 > [!WARNING]
-> **Aitta Sync is in beta.** Sync can overwrite or delete files on your devices and in QStorage, and bugs can cause permanent data loss. Start with a disposable test vault and a dedicated, empty bucket or bucket prefix. If you test with copies of real notes, keep a separate backup outside the synced vault and bucket prefix.
+> **Aitta Sync is in beta.** Sync can overwrite or delete files on your devices and in QStorage, and bugs can cause permanent data loss. We recommend starting with a disposable test vault and a dedicated, empty bucket or bucket prefix.
+>
+> If you choose to test on your real vault right away, **make a full backup of the vault before your first sync**. Keep the backup outside the synced vault and QStorage prefix so you can restore your notes and attachments if anything goes wrong.
 
 ## Privacy and security
 

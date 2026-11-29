@@ -13,7 +13,7 @@ import { AutoSyncManager } from '../../src/auto-sync';
 import { ObsidianHttpHandler, buildUrl } from '../../src/obsidian-http-handler';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const obsidianStub: any = require('obsidian');
-import { normalizeBucketPrefix } from '../../src/qstorage-client';
+import { normalizeBucketPrefix, testConnection } from '../../src/qstorage-client';
 import { isMassDeletion, MAX_COMPARE_BYTES } from '../../src/sync-analyzer';
 import { resolveRemoteMtime } from '../../src/file-transfer';
 
@@ -493,6 +493,29 @@ function sdkClient(timeoutMs?: () => number) {
     maxAttempts: 1,
   });
 }
+
+test('Test Connection distinguishes list permission and credential errors', async () => {
+  try {
+    for (const [code, expected] of [
+      ['AccessDenied', /denied access while listing the bucket/],
+      ['InvalidAccessKeyId', /does not recognize the Access Key ID/],
+      ['SignatureDoesNotMatch', /rejected the request signature/],
+    ] as const) {
+      obsidianStub.transport = async () => ({
+        status: 403,
+        headers: { 'content-type': 'application/xml' },
+        arrayBuffer: new TextEncoder().encode(`<Error><Code>${code}</Code><Message>denied</Message></Error>`).buffer,
+      });
+      const result = await testConnection({
+        accessKeyId: 'fixture-id', secretAccessKey: 'fixture-secret', bucketName: 'fixture-bucket', bucketPrefix: 'test',
+      });
+      assert.equal(result.success, false);
+      assert.match(result.message, expected);
+    }
+  } finally {
+    obsidianStub.transport = null;
+  }
+});
 
 test('requestUrl handler through the real SDK: checksummed download, S3 errors, network failures, timeout', { timeout: 15_000 }, async () => {
   try {

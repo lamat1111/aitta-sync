@@ -101,18 +101,24 @@ export async function testConnection(
     const errorName = error.name || '';
     const errorCode = error.code || '';
     const statusCode = error.$metadata?.httpStatusCode;
+    const codes = [errorName, errorCode, error.Code];
 
-    // Invalid credentials
-    if (
-      errorName === 'InvalidAccessKeyId' ||
-      errorName === 'SignatureDoesNotMatch' ||
-      errorCode === 'InvalidAccessKeyId' ||
-      errorCode === 'SignatureDoesNotMatch' ||
-      statusCode === 403
-    ) {
+    if (codes.includes('InvalidAccessKeyId')) {
       return {
         success: false,
-        message: 'Invalid credentials. Please check your Access Key ID and Secret Access Key.',
+        message: 'QStorage does not recognize the Access Key ID (InvalidAccessKeyId). Check that the key is active in QConsole.',
+      };
+    }
+    if (codes.includes('SignatureDoesNotMatch')) {
+      return {
+        success: false,
+        message: 'QStorage rejected the request signature (SignatureDoesNotMatch). Check that the Secret Access Key belongs to this Access Key ID.',
+      };
+    }
+    if (statusCode === 403 || codes.includes('AccessDenied')) {
+      return {
+        success: false,
+        message: 'QStorage denied access while listing the bucket (HTTP 403). Check that this key can list the configured bucket and prefix.',
       };
     }
 

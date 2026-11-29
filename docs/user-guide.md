@@ -19,7 +19,7 @@ Aitta is an Obsidian plugin that backs up and synchronizes your vault data using
 ### Prerequisites
 
 Before using the plugin, you need:
-1. **Obsidian** installed (desktop or mobile)
+1. **Obsidian 1.11.5 or later** installed (desktop or mobile)
 2. **QStorage account** with credentials from [QConsole](https://console.quilibrium.com)
 3. **QStorage bucket** created (bucket must exist before plugin setup)
 
@@ -30,7 +30,7 @@ See [Installation & Distribution Guide](installation.md) for detailed installati
 **Quick setup:**
 1. Install plugin in Obsidian
 2. Enable in Settings → Community plugins
-3. Configure QStorage credentials in plugin settings
+3. Enter your QStorage credentials in plugin settings and choose **Save keys**
 
 ## Plugin Settings
 
@@ -43,12 +43,12 @@ Access plugin settings: **Settings → Aitta Sync**
 **Access Key ID** (required)
 - Your QStorage access key from QConsole
 - Format: Alphanumeric string
-- Security: Saved unencrypted in the vault's plugin folder, see [Credential Storage](#credential-storage)
+- Storage is described in [Credential Storage](#credential-storage)
 
 **Secret Access Key** (required)
 - Your QStorage secret key from QConsole
 - Format: Long alphanumeric string
-- Security: Never logged or displayed in error messages. Saved unencrypted like the Access Key ID, see [Credential Storage](#credential-storage)
+- Masked in settings and omitted from error messages. After entering both keys, choose **Save keys**
 
 **Bucket Name** (required)
 - Name of your QStorage bucket
@@ -508,7 +508,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 1. Install Obsidian on new device
 2. Create new empty vault
 3. Install the Aitta plugin
-4. Enter **same** QStorage credentials (Access Key, Secret Key, Bucket Name)
+4. Enter the QStorage keys, choose **Save keys**, and enter the same bucket name
 5. Click "Sync Now"
 6. Preview shows all downloads (entire vault)
 7. Click **Apply sync**
@@ -680,7 +680,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 1. Verify plugin folder exists: `.obsidian/plugins/aitta-sync/`
 2. Check required files present: `main.js`, `manifest.json`, `styles.css`
 3. Restart Obsidian completely
-4. Check Obsidian version: Requires v1.0.0+ (see `manifest.json`)
+4. Check that you’re running Obsidian 1.11.5 or later
 
 ### Plugin Crashes on Enable
 
@@ -766,21 +766,22 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 
 ### Credential Storage
 
-**How credentials are stored:**
-- Saved **unencrypted** in `.obsidian/plugins/aitta-sync/data.json`, inside your vault folder. This is how Obsidian stores settings for almost every plugin: Obsidian does not encrypt plugin settings.
-- Never logged to the console, error messages or the diagnostic report
-- Never uploaded by Aitta: it does not sync the `.obsidian` folder
+Aitta stores both keys in Obsidian’s Secret Storage, outside the vault. Enter and save the keys on each device. A copy of the vault’s settings leaves the new vault unconfigured once the legacy keys have been removed.
+
+Obsidian uses the system’s credential protection where available. Some Linux setups lack a system secret store, which can leave secrets unencrypted in Obsidian’s app data. Community plugins can read secrets available to the vault. On mobile, Obsidian can share that storage across vaults on the same device. Aitta omits credentials from its console logs, error messages and diagnostic report.
+
+If you’re upgrading from an older Aitta build, open the vault with Aitta enabled, then quit Obsidian completely and reopen it. Aitta removes the original keys from `.obsidian/plugins/aitta-sync/data.json` after confirming that they survived the restart in Secret Storage. Until then, Aitta keeps the original copy so a failed migration won’t strand you without keys.
 
 **What someone with your keys could do:** read, change and delete everything in your bucket, and therefore on every device that syncs with it. If the key is not limited to one bucket, it may reach your other buckets too.
 
-**How keys can leak:** anyone who can open your vault folder can read `data.json`. The real risk is other tools that copy the whole vault folder, `.obsidian` included, without you noticing:
+Older backups can still contain the original settings file with readable keys. Check copies that include `.obsidian`, such as these:
 - Cloud folders (iCloud Drive, Dropbox, OneDrive, Google Drive)
 - Git backups, for example the Obsidian Git plugin pushing to a public repository
 - A zipped copy of the vault sent to someone else
 
 **Best practices:**
 - Create a QStorage key for Aitta that can only access the sync bucket, not your whole account
-- Keep `.obsidian/plugins/aitta-sync/data.json` out of Git (add it to `.gitignore`) and out of shared copies of the vault
+- Keep any settings file that still contains legacy keys out of Git and shared copies of the vault
 - If the keys might have leaked, revoke them in QConsole and enter new ones on each device
 - Revoke old credentials in QConsole when you stop using a device
 

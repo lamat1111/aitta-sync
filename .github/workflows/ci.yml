@@ -1,0 +1,66 @@
+name: CI
+
+# `pull_request` (not `pull_request_target`) on purpose: code from forks runs
+# without access to repository secrets. Never add secrets to this workflow.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Type-check, build, test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows too: the maintainer and many plugin users develop on it.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type-check
+        run: npx tsc --noEmit
+      # The tests read dist/main.js (mobile-safety checks), so build first.
+      - name: Build
+        run: npm run build
+      # Offline suite only. The live QStorage suite needs credentials and
+      # is never run in CI.
+      - name: Test
+        run: npm test
+      - name: Upload plugin build
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aitta-sync-build
+          path: |
+            dist/main.js
+            dist/manifest.json
+            dist/styles.css
+          retention-days: 14
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # Only runtime dependencies ship in the plugin bundle.
+      - run: npm audit --omit=dev --audit-level=high

@@ -1,0 +1,45 @@
+# Labels for actions/labeler. "sync-core" marks the changes that can lose
+# data: review those against the sync safety rules in AGENTS.md.
+sync-core:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/sync-*.ts
+          - src/file-transfer.ts
+          - src/sync-metadata.ts
+          - src/path-names.ts
+          - src/auto-sync.ts
+          - src/exclusion.ts
+network:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/qstorage-client.ts
+          - src/*http*.ts
+          - src/error-handler.ts
+ui:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/*-modal.ts
+          - src/settings.ts
+          - src/status-bar.ts
+          - src/diagnostic-ui.ts
+          - styles.css
+tests:
+  - changed-files:
+      - any-glob-to-any-file: tests/**
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - package.json
+          - package-lock.json
+build:
+  - changed-files:
+      - any-glob-to-any-file:
+          - esbuild.config.mjs
+          - tsconfig.json
+          - manifest.json
+          - versions.json
+          - .github/**
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*.md'

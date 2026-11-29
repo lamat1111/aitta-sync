@@ -30,13 +30,16 @@ import type { Vault } from 'obsidian';
 import type { FileTransferManager } from './file-transfer';
 import type { SyncMetadataManager } from './sync-metadata';
 import type { ExclusionEngine } from './exclusion';
-import type { FileMetadata, SyncPlan, SyncAction } from './sync-types';
+import type { FileMetadata, SyncState, SyncPlan, SyncAction } from './sync-types';
 import { withRetry } from './error-handler';
 import { logger } from './logger';
 import { canonicalPath, icloudPlaceholderPath, FolderNames } from './path-names';
 
 // Tolerance for mtime comparison (filesystem rounding)
 export const MTIME_TOLERANCE_MS = 1000;
+
+// A metadata-only rewrite can look identical in a listing. Recheck it hourly.
+const REMOTE_OBSERVATION_MAX_AGE_MS = 60 * 60_000;
 
 // Metadata backup written by v1.0. No longer used, but old objects may exist.
 export const LEGACY_METADATA_KEY = '.sync-metadata.json';
@@ -56,6 +59,14 @@ interface RemoteFileInfo {
   etag?: string;
   size: number;
 }
+
+interface RemoteObservation {
+  file: RemoteFileInfo;
+  mtime: number;
+  checkedAt: number;
+}
+
+export type RemoteObservations = ReadonlyMap<string, RemoteObservation>;
 
 export function mtimesEqual(a: number, b: number): boolean {
   return Math.abs(a - b) <= MTIME_TOLERANCE_MS;
@@ -100,9 +111,11 @@ export class SyncAnalyzer {
     private exclusionEngine: ExclusionEngine,
     private compareCache: ContentCompareCache = new Map(),
     private shouldStop: () => boolean = () => false,
+    private previousRemoteObservations?: RemoteObservations,
   ) {}
 
   readonly inventory = new Map<string, string>();
+  readonly remoteObservations = new Map<string, RemoteObservation>();
 
   async analyze(
     awaitingIndex = new Map<string, string>(),
@@ -142,8 +155,9 @@ export class SyncAnalyzer {
     // Remote mtime is needed whenever there is something to compare it with.
     const pathsNeedingRemoteMtime = new Set([...allPaths].filter(
       p => remoteFiles.has(p) && (localFiles.has(p) || syncState.files[p] !== undefined)
+        && !duplicateNames.has(p) && !localUnreadable.has(p)
     ));
-    const remoteMtimes = await this.getRemoteMtimes([...pathsNeedingRemoteMtime], remoteFiles, onProgress);
+    const remoteMtimes = await this.getRemoteMtimes(pathsNeedingRemoteMtime, remoteFiles, localFiles, syncState.files, onProgress);
     this.checkRunning();
 
     // After an interrupted sync, both versions can match even though both
@@ -381,20 +395,53 @@ export class SyncAnalyzer {
   }
 
   private async getRemoteMtimes(
-    paths: string[],
+    paths: ReadonlySet<string>,
     remoteFiles: Map<string, RemoteFileInfo>,
+    localFiles: Map<string, LocalFileInfo>,
+    tracked: SyncState['files'],
     onProgress?: (progress: AnalysisProgress) => void,
   ): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
-    const total = paths.length;
+    const needsHead: string[] = [];
+    const now = Date.now();
+    for (const path of paths) {
+      const file = remoteFiles.get(path)!;
+      const cached = this.previousRemoteObservations?.get(file.key);
+      const local = localFiles.get(path);
+      const history = tracked[path];
+      // Only reuse metadata for files already in sync. An upload, deletion,
+      // conflict or first sync always uses freshly checked metadata.
+      if (cached && local && history && history.pendingRestoreMtime === undefined
+        && local.mtime === history.localMtime && local.size === history.size
+        && cached.mtime === history.remoteMtime
+        && now >= cached.checkedAt && now - cached.checkedAt < REMOTE_OBSERVATION_MAX_AGE_MS
+        && file.etag === cached.file.etag && file.size === cached.file.size
+        && file.lastModified.getTime() === cached.file.lastModified.getTime()) {
+        mtimes.set(path, cached.mtime);
+        this.remoteObservations.set(file.key, cached);
+      } else {
+        needsHead.push(path);
+      }
+    }
+
+    const total = needsHead.length;
     let done = 0;
     if (total) onProgress?.({ stage: 'timestamps', done, total });
-    const tasks = paths.map(path => async () => {
+    const tasks = needsHead.map(path => async () => {
       if (this.shouldStop()) return;
+      const file = remoteFiles.get(path)!;
       try {
-        const key = remoteFiles.get(path)!.key;
-        const result = await withRetry(() => this.transferManager.headFile(key));
-        if (result) mtimes.set(path, result.remoteMtime);
+        const result = await withRetry(() => this.transferManager.headFile(file.key));
+        if (!result) return;
+        mtimes.set(path, result.remoteMtime);
+        const listedAt = file.lastModified.getTime();
+        const headAt = result.lastModified?.getTime();
+        // HTTP Last-Modified can have second precision even if LIST has milliseconds.
+        if (file.etag && file.etag === result.etag
+          && file.size === result.size && listedAt > 0
+          && (headAt === listedAt || headAt === Math.floor(listedAt / 1000) * 1000)) {
+          this.remoteObservations.set(file.key, { file, mtime: result.remoteMtime, checkedAt: now });
+        }
       } catch (error) {
         logger.warn(`Failed to get remote mtime for ${path}:`, error);
       } finally {

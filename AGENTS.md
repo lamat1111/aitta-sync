@@ -2,6 +2,11 @@
 
 Guidance for AI coding agents working in this repository. `CLAUDE.md` only imports this file, so keep all instructions here.
 
+## Start here
+
+- For QStorage setup or connection troubleshooting, read the [QStorage setup skill](skills/qstorage-setup/SKILL.md). Use a private bucket and an IAM user with permissions scoped to that bucket.
+- For plugin changes, start with the entry point in `src/main.ts` and the sync safety rules below. Verify sync behavior with the offline test suite before using a real bucket.
+
 ## Project Overview
 
 This is **Aitta** (shown in Obsidian as "Aitta Sync"), an Obsidian plugin that syncs vault files with Quilibrium's QStorage (S3-compatible decentralized storage). The plugin uses the AWS S3 SDK against a custom endpoint (`https://qstorage.quilibrium.com`, region `q-world-1`).

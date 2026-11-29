@@ -52,6 +52,8 @@ Reopen Obsidian on each device. In **Settings > Community plugins**, turn off Re
 4. Create a sample note on one device. Choose **Sync Now** in the **Sync status** row, check that the preview shows the expected upload, and choose **Apply sync**. On the second device, repeat the sync and check that the note opens there.
 5. Use the [beta test checklist](docs/beta-testing.md) for edits, deletions, conflicts, and instructions for reporting results.
 
+For agent-assisted setup, point your agent to the [QStorage setup skill](skills/qstorage-setup/SKILL.md). It includes a sample IAM policy scoped to one bucket.
+
 ## Sync and recover files
 
 - **Sync status** shows the last successful check, any reason auto-sync paused, and the current bucket and prefix. On desktop, click the status bar item to open the same settings.

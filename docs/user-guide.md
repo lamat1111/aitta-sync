@@ -92,7 +92,7 @@ Access plugin settings: **Settings → QStorage Sync**
 - When enabled: Syncs when Obsidian starts, after file changes (3 seconds of inactivity, at most 5 seconds), and at a regular interval to pick up changes from other devices
 - Interval: "Check for changes from other devices" (every minute, 5 minutes (default), 15 minutes, hour, or never)
 - Behavior: Skips preview modal, syncs directly
-- Safety: Pauses instead of syncing when there are conflicts, or when a sync would delete many files at once. Open Sync Now to review; a successful manual sync resumes auto-sync
+- Safety: Pauses instead of syncing when there are conflicts, or when a sync would delete many files at once. Choose **Review sync** to review the plan. The reason remains visible across Obsidian restarts until a manual check confirms everything is up to date or a manual sync completes successfully
 
 **When to enable:**
 - You trust the sync logic
@@ -106,11 +106,11 @@ Access plugin settings: **Settings → QStorage Sync**
 
 #### Manual Sync Button
 
-**Button: Sync Now**
-- Always available (works even when auto-sync is paused)
-- Shows preview modal before syncing
-- Lets you review exactly what will change
-- Safe for testing and controlled syncing
+**Sync status** at the top of the plugin settings shows the last successful check, bucket, and prefix. Use the same bucket and prefix on all devices that sync the vault.
+
+Choose **Sync Now** or **Review sync** to see what will change. The preview shows removals from QStorage and from this device separately, with recovery details for each. Choose **Apply sync** or **Resolve conflicts**. Each conflict shows why the versions differ and defaults to **Keep both**.
+
+If a manual sync reports a problem, **Retry** checks again and opens a fresh preview. **Copy diagnostic report** prepares a redacted report. Check it for file paths before sharing.
 
 #### Pause/Resume Button
 
@@ -118,7 +118,7 @@ Access plugin settings: **Settings → QStorage Sync**
 - Pauses automatic syncing temporarily
 - Manual "Sync Now" still works when paused
 - State persists across Obsidian restarts
-- Status bar shows "Auto-sync paused" when disabled
+- The settings and desktop status bar show "Auto-sync paused" after a manual pause
 
 **Use cases:**
 - Working offline
@@ -143,7 +143,7 @@ Access plugin settings: **Settings → QStorage Sync**
 **Why these defaults:**
 - `workspace.json` - Layout state (local only, device-specific)
 - `workspace-mobile.json` - Mobile layout (device-specific)
-- `.trash/` - Obsidian's vault trash. Never synced. Files deleted on another device are moved here, so you can recover them
+- `.trash/` - Obsidian's vault trash. Never synced. Files deleted on another device are moved here when you select Obsidian trash
 
 #### Custom Exclusion Examples
 
@@ -243,18 +243,24 @@ For each file, the plugin:
 | Timestamps match | Skip (already synced) |
 | File only exists locally | Upload (new file) |
 | File only exists remotely | Download (new file) |
-| File deleted locally, unchanged remotely | Delete from QStorage (a copy is kept in the bucket under `.trash/`) |
+| File deleted locally, unchanged remotely | Delete from QStorage, keeping a copy according to the retention setting |
 | File deleted locally, changed remotely | Download it back (the edit wins) |
-| File deleted remotely, unchanged locally | Move the local copy to `.trash/` |
+| File deleted remotely, unchanged locally | Remove the local copy according to Obsidian's Deleted files setting |
 | File deleted remotely, changed locally | Upload it again (the edit wins) |
 
 **Mass-deletion guard:** when a sync would delete many files (at least 5 and a quarter of the synced files, more than 50, or everything on one side), the preview asks you to tick a confirmation box first, and auto-sync pauses instead.
 
 **Changed during sync:** each file is re-checked right before it is written or deleted. If it changed since the analysis, it is skipped and picked up by the next sync.
 
-**Could not be checked:** if a file's details cannot be read (local or remote), the file is left alone, listed in the preview, and the status bar shows an error instead of "Synced".
+**Could not be checked:** if a file's details cannot be read (local or remote), the file is left alone, listed in the preview, and Sync status reports the problem.
 
-**Recovering deleted files:** files deleted on another device are in this vault's `.trash/` folder. Files deleted from QStorage are copied to `<prefix>.trash/` in the bucket first; restore them from QConsole. Neither trash is synced or emptied automatically. The bucket trash keeps only the latest deleted version of each path, and grows until you empty it in QConsole.
+**Recovering deleted files**
+
+- On this device, Obsidian's **Settings > Files and links > Deleted files** controls where synced deletions go. Recover files from the system trash or the vault's `.trash/` folder, depending on your choice. Obsidian offers the available options for each device. **Permanently delete** leaves no local trash copy.
+- In QStorage, open your bucket in QConsole and look in `<prefix>.trash/` for deleted copies. New deletions go into a separate folder for each deletion, with the original path inside. **Keep deleted notes in QStorage** defaults to **30 days**, measured from when the copy was written to trash. A sync on each device checks for expired copies at most once every 24 hours. **Forever** disables automatic cleanup on this device. **Don't keep** skips making a new copy and leaves existing trash alone on this device.
+- Use the same retention setting on all devices sharing the prefix. A device set to **30 days** can prune copies in that shared trash even if another device is set to **Forever**. Reserve `<prefix>.trash/` for recovery copies and keep other vault prefixes and unrelated objects outside it. Upgrade other devices before enabling cleanup on a shared prefix. Older versions can overwrite their recovery keys while cleanup is running.
+- When sync keeps a copy that the restore command can open, the deletion notice names the command. On desktop or mobile, open Obsidian's command palette and choose **QStorage Sync: Restore deleted file**. Search by vault path and select the copy you want. Copies are listed newest first with their deletion times when available. If the path is in use, confirm the suggested filename to keep both files. Run **Sync Now** or let auto-sync send the restored file to your other devices.
+- Legacy trash keys can be ambiguous if the original top-level folder name matches the current deletion ID format (a 13-digit timestamp, a hyphen and 32 lowercase hexadecimal characters). Obsidian's recovery command interprets that segment as a deletion ID. For those legacy files, use the full key in QConsole to confirm the original folder.
 
 **First sync on a device:** files on both sides with the same size but different timestamps are compared byte by byte (up to 10 MB each). Larger ones, and any with different content, appear as conflicts so you choose which version to keep.
 
@@ -288,10 +294,7 @@ The sync state describes what **this device** last synced with **this bucket and
 
 #### Step 1: Trigger Sync
 
-Click **"Sync Now"** button in:
-- Plugin settings
-- Status bar (bottom-right)
-- Ribbon icon (left sidebar)
+Choose **Sync Now** or **Review sync** in the plugin settings. You can also open a preview from the ribbon icon or the **QStorage Sync: Sync Now** command.
 
 #### Step 2: Sync Analysis
 
@@ -303,77 +306,20 @@ Plugin analyzes vault:
 
 **Processing time:** Usually < 5 seconds for 1,000 files
 
-#### Step 3: Sync Preview Modal
+#### Step 3: Sync preview
 
-```
-┌─────────────────────────────────────────┐
-│ Ready to sync                            │
-│ ↑ 5 uploads, ↓ 3 downloads, ⚠ 2 conflicts│
-├─────────────────────────────────────────┤
-│ ↑ Files to upload (5) [Expand ▼]        │
-│ ↓ Files to download (3) [Expand ▼]      │
-│ ⚠ Conflicts (2) [Expand ▼]              │
-│ ℹ Excluded (12) [Collapsed]              │
-│                                          │
-│ [Cancel]  [Proceed]                      │
-└─────────────────────────────────────────┘
-```
+Review the planned removals from QStorage and from this device and where each can be recovered. Expand a section to see individual paths. Many removals require an explicit confirmation. Choose **Apply sync** to continue or **Cancel** to close the preview.
 
-**What you see:**
-- Summary counts for each category
-- Expandable sections to view file paths
-- Excluded file count (collapsed by default)
-- Cancel or Proceed buttons
+#### Step 4: Conflict resolution
 
-**Actions:**
-- **Expand sections** - Click to see individual file paths
-- **Cancel** - Abort sync, no changes made
-- **Proceed** - Continue to conflict resolution (if conflicts) or execute sync
+When versions differ, choose **Resolve conflicts**. Each file shows why it needs review and when each version was modified.
 
-#### Step 4: Conflict Resolution (if needed)
+- **Keep both** is the initial choice. The device version keeps its original name and the QStorage version is saved as a separate conflict copy.
+- **Keep newer** keeps the version with the later timestamp when both dates are known and differ.
+- **Keep this device's version** uploads that version to QStorage.
+- **Keep the QStorage version** downloads that version to this device.
 
-If conflicts exist, clicking "Proceed" opens:
-
-```
-┌─────────────────────────────────────────┐
-│ Resolve Conflicts                        │
-├─────────────────────────────────────────┤
-│ notes/shared-note.md                     │
-│   Local:  Modified 2 hours ago           │
-│   Remote: Modified 30 minutes ago        │
-│                                          │
-│   ◉ Keep Newer (Recommended)             │
-│   ○ Keep Local                           │
-│   ○ Keep Remote                          │
-│   ○ Keep Both                            │
-└─────────────────────────────────────────┘
-```
-
-**Conflict Resolution Options:**
-
-**Keep Newer** (Default - Recommended)
-- Automatically selects the version with latest timestamp
-- Safest option for most cases
-- Ensures most recent work is preserved
-
-**Keep Local**
-- Uploads your local version to QStorage
-- Overwrites remote version
-- Use when: Local changes are correct, remote is outdated
-
-**Keep Remote**
-- Downloads remote version to local
-- Overwrites local version
-- Use when: Remote is correct, local is outdated/corrupted
-
-**Keep Both**
-- Creates conflict copy of remote version
-- Local version becomes "main" version
-- Conflict copy named: `filename-conflict-YYYY-MM-DDTHH-MM-SS.md`
-- Both files synced to all devices
-- Use when: Both versions have valuable content
-
-**Must resolve ALL conflicts** before sync proceeds.
+Choose **Apply sync** after reviewing the conflict choices.
 
 #### Step 5: Sync Progress
 
@@ -443,7 +389,7 @@ If conflicts exist, clicking "Proceed" opens:
 
 4. **Conflicts and mass deletions**
    - Auto-sync pauses and shows a notification instead of syncing
-   - Click "Sync Now" to review and resolve
+   - Choose **Review sync** to review and resolve
    - A successful manual sync resumes auto-sync
 
 5. **Completion**
@@ -464,14 +410,15 @@ If conflicts exist, clicking "Proceed" opens:
 
 | Display | Meaning |
 |---------|---------|
-| `Synced ✓ (2m ago)` | Everything up to date |
-| `Syncing...` | Sync in progress (spinner animation) |
-| `Auto-sync paused` | Auto-sync temporarily disabled |
-| `⚠ Conflicts need resolution` | Conflicts detected, waiting for resolution |
-| `⚠ Error` | Sync failed (click for details) |
-| `Not configured` | Credentials not set up yet |
+| `Ready to sync` | Configured and awaiting the first successful check |
+| `Changes ready to review` | A successful check found changes to apply |
+| `Up to date` | The last completed check found no work remaining |
+| `Checking for changes` or `Syncing` | Analysis or sync is in progress |
+| `Auto-sync paused` | Paused manually, or waiting for review after conflicts or many deletions |
+| `Sync needs attention` | A check or sync reported a problem |
+| `Not configured` | Enter credentials and a bucket in the plugin settings |
 
-**Click status bar** → Opens plugin settings
+Click the desktop status bar to open plugin settings. On mobile, open the settings directly to see the same **Sync status** row.
 
 ## Ribbon Icon
 
@@ -539,7 +486,7 @@ If conflicts exist, clicking "Proceed" opens:
 3. Click "Test Connection" to verify
 4. Click "Sync Now"
 5. Review preview (likely all uploads for first sync)
-6. Click "Proceed"
+6. Click **Apply sync**
 7. Wait for upload to complete (progress bar shows status)
 8. Done! Your vault is now backed up
 
@@ -564,7 +511,7 @@ If conflicts exist, clicking "Proceed" opens:
 4. Enter **same** QStorage credentials (Access Key, Secret Key, Bucket Name)
 5. Click "Sync Now"
 6. Preview shows all downloads (entire vault)
-7. Click "Proceed"
+7. Click **Apply sync**
 8. Wait for download to complete
 9. Done! Your entire vault is now on the new device
 
@@ -591,7 +538,7 @@ If conflicts exist, clicking "Proceed" opens:
 **Conflict handling:**
 - If you edit the same file on 2 devices before syncing
 - Plugin detects conflict and shows notification
-- Resolve conflict (usually "Keep Newer")
+- Review the conflict and keep both if you need both edits
 - Continue working
 
 **Tips:**
@@ -882,7 +829,7 @@ If conflicts exist, clicking "Proceed" opens:
 **Version history:**
 - Cannot restore old versions of files
 - Only current version stored in QStorage
-- Deleted files are permanently deleted (no recovery)
+- Recovery depends on the device's Deleted files setting and the QStorage retention setting
 
 **Smart text-level merge:**
 - Conflicts require manual resolution
@@ -907,10 +854,6 @@ If conflicts exist, clicking "Proceed" opens:
 **Sync scheduling:**
 - No hourly/daily sync options
 - Only manual or on-file-change
-
-**Soft delete:**
-- Deletions are immediate and permanent
-- No trash or soft-delete feature
 
 ### Current Limitations
 
@@ -994,5 +937,7 @@ Beta testers: see the [beta test checklist](beta-testing.md).
 
 ---
 
-_Last updated: 2026-11-28_
+*Last updated: 2026-11-29*
 _Plugin version: 1.0.0_
+
+*Last updated: 2026-11-29*

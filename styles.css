@@ -249,3 +249,16 @@
   font-family: var(--font-monospace);
   font-size: var(--font-smaller);
 }
+
+/* Settings header: the wordmark in the theme's text color */
+.aitta-wordmark {
+  padding-bottom: var(--size-4-4);
+  color: var(--text-normal);
+}
+
+.aitta-wordmark svg {
+  display: block;
+  height: 32px;
+  width: auto;
+  fill: currentColor;
+}

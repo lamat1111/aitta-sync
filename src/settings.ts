@@ -4,6 +4,7 @@ import { normalizeBucketPrefix, testConnection } from './qstorage-client';
 import { ExclusionEngine } from './exclusion';
 import { logger } from './logger';
 import { copyDiagnosticReport } from './diagnostic-ui';
+import { renderWordmark } from './wordmark';
 
 import type { SyncStatusHistory } from './sync-status';
 
@@ -105,6 +106,7 @@ export class AittaSettingTab extends PluginSettingTab {
     const { containerEl } = this;
 
     containerEl.empty();
+    renderWordmark(containerEl);
     this.statusRow = new Setting(containerEl).setName('Sync status').setClass('aitta-status')
       .addButton(button => {
         this.syncButton = button.setCta().onClick(() => this.plugin.triggerSync());

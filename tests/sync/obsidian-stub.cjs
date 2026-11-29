@@ -20,6 +20,7 @@ const stub = {
   Plugin,
   PluginSettingTab,
   SuggestModal,
+  addIcon() {},
   apiVersion: '1.7.3',
   Platform: { isDesktop: true, isMobile: false, isDesktopApp: true, isMobileApp: false, isIosApp: false, isAndroidApp: false, isPhone: false, isTablet: false, isMacOS: false, isWin: true },
   transport: null,

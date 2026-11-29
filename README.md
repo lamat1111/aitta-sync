@@ -1,4 +1,9 @@
-# Aitta
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/svg/aitta-wordmark-dark-bg.svg">
+    <img src="brand/svg/aitta-wordmark.svg" alt="Aitta" height="56">
+  </picture>
+</h1>
 
 A sturdy storehouse for your Obsidian vault: sync across your devices on Quilibrium's QStorage.
 

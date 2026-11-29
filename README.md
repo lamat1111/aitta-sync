@@ -14,12 +14,21 @@ Sync your Obsidian vault across devices on QStorage, Quilibrium's decentralized 
 
 ## Privacy and security
 
-- **Stored encrypted.** Files on the Quilibrium network are encrypted: node operators cannot read them, only someone with your access keys can.
+- **Stored encrypted.** Files on the Quilibrium network are encrypted: node operators cannot read them, only someone with your access keys can. Quilibrium: "All data is encrypted and distributed across the network — only you can decrypt it." ([QConsole](https://quilibrium.com/qconsole))
 - **Encrypted by QStorage, not on your device.** Aitta sends your notes to QStorage over HTTPS, and QStorage encrypts them. Aitta adds no encryption of its own before upload.
 - **Your access keys are what unlock your files,** and they are saved unencrypted in `.obsidian/plugins/aitta-sync/data.json`, like most Obsidian plugin settings. Aitta never uploads that file, but other tools that copy your whole vault folder can: cloud folders, Git backups, shared copies of the vault. Use a QStorage key that can only reach your sync bucket, keep that file out of Git, and revoke the key in QConsole if it may have leaked.
 - **Stays on your device:** your keys, the sync history, and Obsidian's own settings (the `.obsidian` folder). The diagnostic report removes keys, bucket names and prefixes.
 
 More detail in the [user guide](docs/user-guide.md#security--privacy).
+
+## What it costs
+
+Aitta is free. You pay Quilibrium for QStorage, and only above the free tier:
+
+- **Free tier:** 5 GB of storage, with no time limit. A vault of mostly text notes fits easily.
+- **Above 5 GB:** usage-based, payable in regular currency or crypto. At Quilibrium's listed base rates, storage costs $0.02 per GB (AWS S3: $0.023) and API calls $0.0005 per 1,000 (AWS S3: $0.005, ten times more).
+
+Current prices and a cost calculator are on the [QConsole page](https://quilibrium.com/qconsole). Rates above as listed in November 2026.
 
 ## Install the beta
 

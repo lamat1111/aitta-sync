@@ -1,6 +1,8 @@
-# QStorage Sync beta test checklist
+# Aitta beta test checklist
 
-Thank you for testing. This takes about 15 minutes. Please use a **test vault and a test bucket prefix**, not your real notes. QStorage Sync keeps deleted notes recoverable (in the vault `.trash/` folder and under `<prefix>.trash/` in the bucket), but this is a beta.
+Thank you for testing. This takes about 15 minutes. Please use a **test vault and a test bucket prefix**, not your real notes. Aitta keeps deleted notes recoverable (in the vault `.trash/` folder and under `<prefix>.trash/` in the bucket), but this is a beta.
+
+> **Renamed to Aitta (2026-11-29).** The plugin folder is now `.obsidian/plugins/aitta-sync/`. If you tested the earlier "QStorage Sync" build, disable and delete the old `obsidian-qstorage-sync` folder, install the new one, and enter your keys again. The first sync after that starts fresh: identical files are adopted, differing ones are shown as conflicts, nothing is overwritten.
 
 You need two devices that sync the same bucket and prefix, for example your phone and a computer. "Sync" below means the ribbon icon or the **Sync Now** command, then **Proceed**.
 
@@ -27,7 +29,7 @@ You need two devices that sync the same bucket and prefix, for example your phon
 
 ## Reporting a problem
 
-1. Open **Settings, QStorage Sync, Troubleshooting** and press **Copy diagnostic report**. If copying is not allowed on your device, a window opens with the report to select and copy by hand.
+1. Open **Settings, Aitta Sync, Troubleshooting** and press **Copy diagnostic report**. If copying is not allowed on your device, a window opens with the report to select and copy by hand.
 2. Read it before posting. Your keys, bucket name and bucket prefix are removed, but **file names from the log are included**. Edit out any you do not want to share.
 3. Open an issue with: the check number, what you did, what happened, what you expected, and the report.
 
@@ -35,4 +37,4 @@ Please also report a pass: "all checks passed on iPhone 13, iOS 17.5, Obsidian 1
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_

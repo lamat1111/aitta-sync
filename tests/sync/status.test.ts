@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Platform } from 'obsidian';
-import QStorageSyncPlugin from '../../src/main';
+import AittaPlugin from '../../src/main';
 import { FakeVault } from './fakes';
 
 test('a safety pause and successful check survive restart and remain scoped to the vault destination', async t => {
@@ -14,9 +14,9 @@ test('a safety pause and successful check survive restart and remain scoped to t
   };
   const launch = async () => {
     const vault = Object.assign(new FakeVault(), { on: () => ({}), offref: () => {} });
-    const plugin = Object.assign(Object.create(QStorageSyncPlugin.prototype) as QStorageSyncPlugin, {
+    const plugin = Object.assign(Object.create(AittaPlugin.prototype) as AittaPlugin, {
       app: { vault, workspace: { onLayoutReady() {} } },
-      manifest: { id: 'obsidian-qstorage-sync', dir: '.obsidian/plugins/obsidian-qstorage-sync' },
+      manifest: { id: 'aitta-sync', dir: '.obsidian/plugins/aitta-sync' },
       loadData: async () => structuredClone(saved),
       saveData: async (data: typeof saved) => { saved = structuredClone(data); },
       addSettingTab() {}, addRibbonIcon() {}, addCommand() {},

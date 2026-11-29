@@ -4,7 +4,7 @@
  * access to the bucket. Testers paste it into a public issue.
  */
 
-import type { QStorageSyncSettings } from './settings';
+import type { AittaSettings } from './settings';
 
 export interface LastSyncInfo {
   at: number;
@@ -17,7 +17,7 @@ export interface DiagnosticInput {
   obsidianVersion: string;
   platform: Record<string, boolean>;
   userAgent: string;
-  settings: QStorageSyncSettings;
+  settings: AittaSettings;
   engineReady: boolean;
   autoSyncState: string;
   lastSync: LastSyncInfo | null;
@@ -56,7 +56,7 @@ export function buildDiagnosticReport(input: DiagnosticInput): string {
     : 'none since Obsidian started';
 
   const lines = [
-    '## QStorage Sync diagnostic report',
+    '## Aitta diagnostic report',
     '',
     `Generated: ${new Date(input.now).toISOString()}`,
     `Plugin version: ${input.pluginVersion}`,

@@ -14,7 +14,7 @@
  * This is enforced by the caller (sync engine), not by this class.
  */
 
-import type QStorageSyncPlugin from './main';
+import type AittaPlugin from './main';
 import type { SyncState, FileMetadata } from './sync-types';
 import { logger } from './logger';
 import { canonicalPath } from './path-names';
@@ -45,13 +45,13 @@ export class SyncMetadataManager {
   private state: SyncState | null = null;
 
   constructor(
-    private plugin: QStorageSyncPlugin,
+    private plugin: AittaPlugin,
     private getTarget: () => string
   ) {}
 
   private get statePath(): string {
     const dir = this.plugin.manifest?.dir
-      ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest?.id ?? 'obsidian-qstorage-sync'}`;
+      ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest?.id ?? 'aitta-sync'}`;
     return `${dir}/sync-state.json`;
   }
 

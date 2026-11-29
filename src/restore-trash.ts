@@ -5,7 +5,7 @@ export const TRASH_PATH = '.trash/';
 export const RESTORE_COMMAND = 'Restore deleted file';
 
 export function recoveryNotice(retained: number): string {
-  return retained > 0 ? `\nRecover retained copies with QStorage Sync: ${RESTORE_COMMAND}.` : '';
+  return retained > 0 ? `\nRecover retained copies with Aitta Sync: ${RESTORE_COMMAND}.` : '';
 }
 
 export interface TrashCopy {

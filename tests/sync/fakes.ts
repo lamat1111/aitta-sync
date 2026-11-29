@@ -340,7 +340,7 @@ export async function makeDevice(s3: FakeS3, vault: FakeVault, opts: DeviceOptio
       remoteTrashRetention: opts.remoteTrashRetention,
     },
     app: { vault, fileManager: vault.fileManager },
-    manifest: { id: 'obsidian-qstorage-sync', dir: '.obsidian/plugins/obsidian-qstorage-sync' },
+    manifest: { id: 'aitta-sync', dir: '.obsidian/plugins/aitta-sync' },
   };
   const engine = new SyncEngine(plugin, () => s3 as any);
   await engine.initialize();

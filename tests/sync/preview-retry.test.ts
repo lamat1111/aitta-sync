@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { App } from 'obsidian';
-import QStorageSyncPlugin from '../../src/main';
+import AittaPlugin from '../../src/main';
 import { SyncPreviewModal } from '../../src/sync-preview-modal';
 import type { SyncEngine } from '../../src/sync-engine';
 
@@ -9,7 +9,7 @@ test('Retry reopens the sync preview after Obsidian finishes closing the error m
   async t => {
     const app = {} as App;
     const engine = {} as SyncEngine;
-    const plugin = Object.assign(Object.create(QStorageSyncPlugin.prototype) as QStorageSyncPlugin, {
+    const plugin = Object.assign(Object.create(AittaPlugin.prototype) as AittaPlugin, {
       app, syncEngine: engine, reinitChain: Promise.resolve(),
     });
     const preview = new SyncPreviewModal(app, engine, plugin);

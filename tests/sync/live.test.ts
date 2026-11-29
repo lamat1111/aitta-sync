@@ -46,7 +46,7 @@ const client = createQStorageClient({
   accessKeyId: process.env.QSTORAGE_ACCESS_KEY_ID || '',
   secretAccessKey: process.env.QSTORAGE_SECRET_ACCESS_KEY || '',
 });
-const runId = `qstorage-sync-livetest-${Date.now().toString(36)}`;
+const runId = `aitta-livetest-${Date.now().toString(36)}`;
 const prefix = `${runId}/a/`;
 
 // Real S3 timestamps: keep the fake vault clock on wall time, with a margin

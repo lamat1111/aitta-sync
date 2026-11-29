@@ -41,7 +41,7 @@ export class ConflictResolutionModal extends Modal {
 
     // Title
     contentEl.createEl('h2', { text: 'Resolve conflicts' });
-    const scroll = contentEl.createDiv({ cls: 'qstorage-sync-scroll' });
+    const scroll = contentEl.createDiv({ cls: 'aitta-scroll' });
 
     // Description
     const count = this.conflicts.length;
@@ -56,7 +56,7 @@ export class ConflictResolutionModal extends Modal {
     }
 
     // Buttons
-    const buttonContainer = contentEl.createDiv({ cls: 'qstorage-sync-buttons' });
+    const buttonContainer = contentEl.createDiv({ cls: 'aitta-buttons' });
 
     const cancelButton = buttonContainer.createEl('button', { text: 'Cancel' });
     cancelButton.addEventListener('click', () => {

@@ -17,7 +17,8 @@ import { canonicalPath } from './path-names';
  * - .trash/** (EXCL-03)
  *
  * Programmatic exclusions (hardcoded, not user-visible):
- * - .obsidian/plugins/qstorage-sync/sync-state.json (EXCL-07)
+ * - .obsidian/plugins/aitta-sync/sync-state.json (EXCL-07)
+ * - the same file under the pre-rename plugin folder, still present in older vaults
  */
 export class ExclusionEngine {
   private userPatterns: string[];
@@ -27,7 +28,8 @@ export class ExclusionEngine {
     '.trash/**',
   ];
   private programmaticExclusions: string[] = [
-    '.obsidian/plugins/qstorage-sync/sync-state.json',
+    '.obsidian/plugins/aitta-sync/sync-state.json',
+    '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json',
   ];
 
   constructor(config: ExclusionConfig) {

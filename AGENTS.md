@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository. `CLAUDE.md` only impor
 
 ## Project Overview
 
-This is **QStorage Sync**, an Obsidian plugin that syncs vault files with Quilibrium's QStorage (S3-compatible decentralized storage). The plugin uses the AWS S3 SDK against a custom endpoint (`https://qstorage.quilibrium.com`, region `q-world-1`).
+This is **Aitta** (shown in Obsidian as "Aitta Sync"), an Obsidian plugin that syncs vault files with Quilibrium's QStorage (S3-compatible decentralized storage). The plugin uses the AWS S3 SDK against a custom endpoint (`https://qstorage.quilibrium.com`, region `q-world-1`).
 
 ## Build & Development Commands
 
@@ -45,7 +45,7 @@ Tests:
 
 ## Architecture
 
-The plugin follows Obsidian's plugin lifecycle pattern with `QStorageSyncPlugin` ([src/main.ts](src/main.ts)) as the entry point. All source is in `src/`, TypeScript with strict mode targeting ES2020.
+The plugin follows Obsidian's plugin lifecycle pattern with `AittaPlugin` ([src/main.ts](src/main.ts)) as the entry point. All source is in `src/`, TypeScript with strict mode targeting ES2020.
 
 ### Core Sync Pipeline
 
@@ -112,4 +112,4 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 
 The `.env` file at the repo root contains QStorage credentials and is gitignored. Never read, log or expose credentials in output.
 
-*Last updated: 2026-11-28*
+*Last updated: 2026-11-29*

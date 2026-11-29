@@ -13,7 +13,7 @@
 
 import { TFile } from 'obsidian';
 import type { S3Client } from '@aws-sdk/client-s3';
-import type QStorageSyncPlugin from './main';
+import type AittaPlugin from './main';
 import type { RemoteTrashRetention } from './settings';
 import { createQStorageClient, normalizeBucketPrefix, type QStorageCredentials } from './qstorage-client';
 import { FileTransferManager } from './file-transfer';
@@ -87,7 +87,7 @@ export class SyncEngine {
   private busy = false;
 
   constructor(
-    private plugin: QStorageSyncPlugin,
+    private plugin: AittaPlugin,
     private createClient: (credentials: QStorageCredentials) => S3Client = createQStorageClient
   ) {}
 

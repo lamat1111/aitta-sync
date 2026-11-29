@@ -39,7 +39,7 @@ test('Android auto-sync checks the fresh HEAD, preserves history and downloads t
   storage.putForeign(large, 'original');
   const initial = await makeDevice(storage, vault);
   assert.equal((await initial.executePlan(await initial.analyze())).downloaded, 1);
-  const statePath = '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json';
+  const statePath = '.obsidian/plugins/aitta-sync/sync-state.json';
   const before = JSON.parse(await vault.adapter.read(statePath)).files['large.bin'];
 
   storage.putForeign(large, 'replacement');

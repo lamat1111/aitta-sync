@@ -7,7 +7,7 @@
  * own); buildDiagnosticReport redacts them before anything is copied.
  */
 
-const PREFIX = '[QStorage Sync]';
+const PREFIX = '[Aitta]';
 export const MAX_LOG_LINES = 200;
 
 const buffer: string[] = [];

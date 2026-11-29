@@ -5,11 +5,11 @@
  */
 
 import { App, Modal, Notice, Platform, apiVersion } from 'obsidian';
-import type QStorageSyncPlugin from './main';
+import type AittaPlugin from './main';
 import { buildDiagnosticReport } from './diagnostics';
 import { recentLogLines } from './logger';
 
-export function collectDiagnosticReport(plugin: QStorageSyncPlugin): string {
+export function collectDiagnosticReport(plugin: AittaPlugin): string {
   const manager = plugin.autoSyncManager;
   const autoSyncState = !manager?.isEnabled()
     ? 'not running'
@@ -34,7 +34,7 @@ export function collectDiagnosticReport(plugin: QStorageSyncPlugin): string {
   });
 }
 
-export async function copyDiagnosticReport(app: App, plugin: QStorageSyncPlugin): Promise<void> {
+export async function copyDiagnosticReport(app: App, plugin: AittaPlugin): Promise<void> {
   const report = collectDiagnosticReport(plugin);
   try {
     await navigator.clipboard.writeText(report);

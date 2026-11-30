@@ -17,6 +17,20 @@ export interface FileMetadata {
   syncedAt: number;       // Timestamp of last successful sync (epoch ms)
   size: number;           // File size in bytes
   pendingRestoreMtime?: number; // Minimum remote mtime for the next upload of a recovered file
+  remoteListing?: RemoteListing; // Listing fingerprint confirmed to carry remoteMtime (see RemoteListing)
+}
+
+/**
+ * What ListObjectsV2 showed for the remote object when a HeadObject confirmed
+ * its mtime equals the record's remoteMtime. While the listing still shows the
+ * same ETag, size and LastModified, the object is the same one, so its mtime
+ * is known without another HeadObject. Every metadata update clears it.
+ */
+export interface RemoteListing {
+  etag: string;
+  size: number;
+  lastModified: number;   // LIST LastModified (epoch ms)
+  mtime: number;          // remote mtime the HeadObject returned
 }
 
 /**

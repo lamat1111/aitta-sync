@@ -15,7 +15,7 @@
  */
 
 import type AittaPlugin from './main';
-import type { SyncState, FileMetadata } from './sync-types';
+import type { SyncState, FileMetadata, RemoteListing } from './sync-types';
 import { logger } from './logger';
 import { canonicalPath } from './path-names';
 
@@ -111,7 +111,23 @@ export class SyncMetadataManager {
       syncedAt: 0,
       size: 0,
     };
-    state.files[path] = { ...existing, pendingRestoreMtime: undefined, ...metadata, path };
+    // A recorded listing fingerprint describes the previous remote version.
+    state.files[path] = { ...existing, pendingRestoreMtime: undefined, remoteListing: undefined, ...metadata, path };
+  }
+
+  /**
+   * Remember the listing fingerprint of a remote object whose mtime was just
+   * confirmed. Ignored unless it still describes the record's remoteMtime.
+   * Returns whether the record changed. Caller must call saveLocal().
+   */
+  recordRemoteListing(rawPath: string, listing: RemoteListing): boolean {
+    const record = this.getState().files[canonicalPath(rawPath)];
+    if (!record || record.remoteMtime !== listing.mtime || record.pendingRestoreMtime !== undefined) return false;
+    const old = record.remoteListing;
+    if (old && old.etag === listing.etag && old.size === listing.size
+      && old.lastModified === listing.lastModified && old.mtime === listing.mtime) return false;
+    record.remoteListing = { ...listing };
+    return true;
   }
 
   /** Remove file metadata in memory. Caller must call saveLocal() after batch updates. */

@@ -20,8 +20,8 @@ import { FileTransferManager, type UploadReceipt } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
 import { ExclusionEngine } from './exclusion';
 import { SyncAnalyzer, SyncAnalysisStopped, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, type ContentCompareCache } from './sync-analyzer';
-import type { AnalysisProgress, RemoteObservations } from './sync-analyzer';
-import type { SyncAction, SyncPlan, SyncResult, ConflictResolution } from './sync-types';
+import type { AnalysisProgress } from './sync-analyzer';
+import type { SyncAction, SyncPlan, SyncResult, ConflictResolution, RemoteListing } from './sync-types';
 import { hasNewerConflictVersion } from './sync-types';
 import { withRetry, classifyS3Error, retryDefaults, S3ErrorType } from './error-handler';
 import { logger } from './logger';
@@ -103,7 +103,6 @@ export class SyncEngine {
 
   private inventories = new WeakMap<SyncPlan, ReadonlyMap<string, string>>();
   private compareCache: ContentCompareCache = new Map();
-  private remoteObservations: RemoteObservations = new Map();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = false;
   private stopping = false;
@@ -119,7 +118,6 @@ export class SyncEngine {
    */
   async initialize(): Promise<void> {
     const settings = this.plugin.settings;
-    this.remoteObservations = new Map();
     this.bucketName = settings.bucketName.trim();
     this.prefix = normalizeBucketPrefix(settings.bucketPrefix);
 
@@ -299,7 +297,7 @@ export class SyncEngine {
       if (shouldStop?.()) return { kind: 'paused' };
       let plan: SyncPlan;
       try {
-        plan = await this.analyzeUnlocked({ shouldStop, useRemoteObservations: true });
+        plan = await this.analyzeUnlocked({ shouldStop });
       } catch (error) {
         if (error instanceof SyncAnalysisStopped) return { kind: 'paused' };
         throw error;
@@ -500,13 +498,12 @@ export class SyncEngine {
   }
 
   private async analyzeUnlocked({
-    shouldStop, onProgress, scope, previousInventory, useRemoteObservations = false,
+    shouldStop, onProgress, scope, previousInventory,
   }: {
     shouldStop?: () => boolean;
     onProgress?: (progress: AnalysisProgress) => void;
     scope?: ReadonlySet<string>;
     previousInventory?: ReadonlyMap<string, string>;
-    useRemoteObservations?: boolean;
   }): Promise<SyncPlan> {
     if (!this.exclusionEngine) throw new Error('SyncEngine not initialized');
     onProgress?.({ stage: 'recovery' });
@@ -518,11 +515,15 @@ export class SyncEngine {
       this.exclusionEngine,
       this.compareCache,
       () => this.stopping || Boolean(shouldStop?.()),
-      useRemoteObservations ? this.remoteObservations : undefined,
     );
-    const plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress, scope, previousInventory);
-    // A fresh manual check can supersede an observation even if LIST did not change.
-    this.remoteObservations = analyzer.remoteObservations;
+    let plan: SyncPlan;
+    try {
+      plan = await analyzer.analyze(this.downloadWriter.awaitingIndex, onProgress, scope, previousInventory);
+    } finally {
+      // Keep what was confirmed even if the analysis stopped or failed later:
+      // each confirmation stands on its own and saves a request next time.
+      await this.saveConfirmedListings(analyzer.confirmedListings);
+    }
     this.inventories.set(plan, analyzer.inventory);
     onProgress?.({ stage: 'finish' });
 
@@ -542,6 +543,22 @@ export class SyncEngine {
       plan.trackedFileCount += adopt.length;
     }
     return plan;
+  }
+
+  private async saveConfirmedListings(listings: ReadonlyMap<string, RemoteListing>): Promise<void> {
+    if (listings.size === 0) return;
+    const metadataManager = this.requireMetadata();
+    let changed = false;
+    for (const [path, listing] of listings) {
+      if (metadataManager.recordRemoteListing(path, listing)) changed = true;
+    }
+    if (!changed) return;
+    try {
+      await metadataManager.saveLocal(metadataManager.getState());
+    } catch (error) {
+      // Only an optimization is lost; the next analysis checks these files again.
+      logger.warn('Could not save confirmed QStorage listings:', error);
+    }
   }
 
   private get adapter() {

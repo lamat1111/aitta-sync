@@ -202,3 +202,43 @@ test('live: QStorage round trip with the real sync engine', async (t) => {
     assert.deepEqual(await listKeys(p), [`${p}dir/${nfc}`]);
   });
 });
+
+// Aitta skips HeadObject for objects whose listing fingerprint (ETag, size,
+// LastModified) is unchanged since it last read their metadata. This records
+// what QStorage does on overwrite, and asserts the one property that skip
+// depends on: different bytes always produce a different fingerprint.
+test('live: an overwrite changes the listing fingerprint', async (t) => {
+  if (!bucket || !process.env.QSTORAGE_ACCESS_KEY_ID) {
+    t.skip('no credentials or bucket configured in .env');
+    return;
+  }
+  const Key = `${runId}/fingerprint/note.md`;
+  const listed = async () => {
+    const r = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: Key }));
+    const o = r.Contents?.find(c => c.Key === Key)!;
+    return { etag: o.ETag, size: o.Size, lastModified: o.LastModified?.toISOString() };
+  };
+  const put = (Body: string, mtime: string) =>
+    client.send(new PutObjectCommand({ Bucket: bucket, Key, Body, Metadata: { mtime } }));
+  const head = async () => {
+    const h = await client.send(new HeadObjectCommand({ Bucket: bucket, Key }));
+    return { etag: h.ETag, size: h.ContentLength, lastModified: h.LastModified?.toISOString(), mtime: h.Metadata?.mtime };
+  };
+
+  await put('same bytes', '1');
+  const first = await listed();
+  console.log('QStorage fingerprint: first PUT', JSON.stringify({ list: first, head: await head() }));
+  await put('same bytes', '2');
+  const sameBytesFast = await listed();
+  console.log('QStorage fingerprint: same bytes, new mtime, same second', JSON.stringify({ list: sameBytesFast, head: await head() }));
+  await new Promise(r => setTimeout(r, 1500));
+  await put('same bytes', '3');
+  const sameBytesLater = await listed();
+  console.log('QStorage fingerprint: same bytes, new mtime, 1.5 s later', JSON.stringify({ list: sameBytesLater, head: await head() }));
+  await put('other bytes', '4');
+  const otherBytes = await listed();
+  console.log('QStorage fingerprint: different bytes', JSON.stringify({ list: otherBytes, head: await head() }));
+
+  assert.notDeepEqual(otherBytes, sameBytesLater, 'different bytes must change the listing fingerprint');
+  assert.notEqual(otherBytes.etag, sameBytesLater.etag, 'different bytes must change the ETag');
+});

@@ -128,7 +128,7 @@ export function getActionableMessage(errorType: S3ErrorType): string {
     case S3ErrorType.AUTH:
       return 'Open Settings to check your Access Key ID and Secret Access Key.';
     case S3ErrorType.BUCKET_NOT_FOUND:
-      return 'Visit QConsole to create the bucket, then update Bucket Name in settings.';
+      return 'Visit QConsole to create the bucket, then update Bucket name in settings.';
     case S3ErrorType.RATE_LIMIT:
       return 'Too many requests. The plugin will retry automatically.';
     case S3ErrorType.NETWORK:

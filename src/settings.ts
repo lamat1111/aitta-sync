@@ -119,7 +119,7 @@ export class AittaSettingTab extends PluginSettingTab {
     if (this.pauseRow && this.pauseButton) {
       this.pauseRow.settingEl.hidden = status.review;
       const paused = this.plugin.settings.autoSyncPaused;
-      this.pauseRow.setName(paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync');
+      this.pauseRow.setName(paused ? 'Resume auto-sync' : 'Pause auto-sync');
       this.pauseButton.setButtonText(paused ? 'Resume' : 'Pause').setDisabled(paused && status.autoSyncRunning);
     }
   }
@@ -216,8 +216,8 @@ export class AittaSettingTab extends PluginSettingTab {
 
     // Bucket Name
     new Setting(containerEl)
-      .setName('Bucket Name')
-      .setDesc('The QStorage bucket to sync with')
+      .setName('Bucket name')
+      .setDesc('The QStorage bucket to sync with.')
       .addText((text) =>
         text
           .setPlaceholder('my-vault-bucket')
@@ -232,8 +232,8 @@ export class AittaSettingTab extends PluginSettingTab {
 
     // Bucket Prefix
     new Setting(containerEl)
-      .setName('Bucket Prefix')
-      .setDesc('Optional: keep several vaults in one bucket, e.g. "my-vault". A trailing slash is added automatically.')
+      .setName('Bucket prefix')
+      .setDesc('Optional. Lets several vaults share one bucket, e.g. my-vault.')
       .addText((text) =>
         text
           .setPlaceholder('vault-name/')
@@ -250,10 +250,10 @@ export class AittaSettingTab extends PluginSettingTab {
 
     // Test Connection button with result display
     const testConnectionSetting = new Setting(containerEl)
-      .setName('Test Connection')
-      .setDesc('Verify your QStorage credentials and bucket access');
+      .setName('Test connection')
+      .setDesc('Check that your keys can read and write the bucket.');
 
-    const defaultTestDesc = 'Verify your QStorage credentials and bucket access';
+    const defaultTestDesc = 'Check that your keys can read and write the bucket.';
     const showTestResult = (text: string, ok: boolean) => {
       // Shown in place of the description, right under the button.
       testConnectionSetting.descEl.empty();
@@ -265,7 +265,7 @@ export class AittaSettingTab extends PluginSettingTab {
 
     testConnectionSetting.addButton((button) =>
       button
-        .setButtonText('Test Connection')
+        .setButtonText('Test connection')
         .onClick(async () => {
           // Validate required fields
           if (draft.accessKeyId !== this.plugin.settings.accessKeyId ||
@@ -304,7 +304,7 @@ export class AittaSettingTab extends PluginSettingTab {
           } finally {
             // Re-enable button
             button.setDisabled(false);
-            button.setButtonText('Test Connection');
+            button.setButtonText('Test connection');
           }
         })
     );
@@ -315,18 +315,18 @@ export class AittaSettingTab extends PluginSettingTab {
       {
         key: 'syncCommunityPlugins',
         name: 'Sync community plugins',
-        description: 'Sync plugin files, plugin settings, and the enabled-plugin list on this device.',
+        description: 'Plugin files, their settings, and which plugins are on.',
       },
       {
         key: 'syncObsidianConfig',
         name: 'Sync other Obsidian configuration',
-        description: 'Sync other files in this device’s Obsidian configuration folder.',
+        description: 'Everything else in .obsidian: appearance, hotkeys, core settings.',
       },
     ] as const;
     for (const { key, name, description } of configSyncSettings) {
       new Setting(containerEl)
         .setName(name)
-        .setDesc(description + ' Turning this off leaves existing copies in place. When you turn it back on, differing copies are compared as a first sync.')
+        .setDesc(description)
         .addToggle(toggle => toggle
           .setValue(this.plugin.settings[key])
           .onChange(async value => {
@@ -338,7 +338,7 @@ export class AittaSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Keep deleted notes in QStorage')
-      .setDesc('Use Aitta Sync: Restore deleted file in the command palette to recover retained copies. Obsidian’s Deleted files setting controls where local deleted files go.')
+      .setDesc('Recover them with “Aitta Sync: Restore deleted file”.')
       .addDropdown(dropdown => dropdown
         .addOption('30-days', '30 days')
         .addOption('forever', 'Forever')
@@ -351,12 +351,8 @@ export class AittaSettingTab extends PluginSettingTab {
 
 
     new Setting(containerEl)
-      .setName('Exclude Patterns')
-      .setDesc(createFragment((frag) => {
-        frag.appendText('Files matching these patterns are never synced. One pattern per line, glob syntax (*.tmp, videos/**).');
-        frag.createEl('br');
-        frag.appendText('Always excluded: ' + ExclusionEngine.getDefaultPatterns().join(', '));
-      }))
+      .setName('Exclude patterns')
+      .setDesc('One per line, e.g. *.tmp or videos/**. Workspace files and .trash are always skipped.')
       .addTextArea((text) => {
         text
           .setPlaceholder('*.tmp\n.DS_Store\nvideos/**')
@@ -390,11 +386,7 @@ export class AittaSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Also sync these hidden folders')
-      .setDesc(createFragment(frag => {
-        frag.appendText('Obsidian ignores files and folders whose name starts with a dot, so Aitta skips them too, except the Obsidian configuration folder. Most are caches that each device rebuilds (.smart-env) or tools for one computer (.git, .vscode).');
-        frag.createEl('br');
-        frag.appendText('List a hidden folder here, one per line, only if a plugin keeps data in it that you need on every device. Applies to this device only.');
-      }))
+      .setDesc('Aitta skips folders that start with a dot, except .obsidian. Add one only if a plugin keeps data there that you need on every device.')
       .addTextArea(text => {
         text
           .setPlaceholder('.my-plugin-data')
@@ -418,8 +410,8 @@ export class AittaSettingTab extends PluginSettingTab {
 
       // Auto-Sync toggle
       new Setting(containerEl)
-        .setName('Enable Auto-Sync')
-        .setDesc('Sync automatically when Obsidian starts, when files change, and at a regular interval. Pauses instead of syncing when there are conflicts or many deletions. Disabled by default.')
+        .setName('Enable auto-sync')
+        .setDesc('Syncs at startup, after edits and on a timer. Pauses on conflicts or many deletions.')
         .addToggle((toggle) =>
           toggle
             .setValue(this.plugin.settings.autoSyncEnabled)
@@ -434,7 +426,7 @@ export class AittaSettingTab extends PluginSettingTab {
       if (this.plugin.settings.autoSyncEnabled) {
         new Setting(containerEl)
           .setName('Check for changes from other devices')
-          .setDesc('How often auto-sync looks for changes made elsewhere, even when you are not editing. Each check lists your files in QStorage, about one request per 1,000 files.')
+          .setDesc('How often to look for changes made on your other devices.')
           .addDropdown((dropdown) =>
             dropdown
               .addOptions({ '1': 'Every minute', '5': 'Every 5 minutes', '15': 'Every 15 minutes', '60': 'Every hour', '0': 'Never (only on local changes)' })
@@ -461,15 +453,15 @@ export class AittaSettingTab extends PluginSettingTab {
 
       // Force Full Sync (ADVN-01)
       const forceFullSyncSetting = new Setting(containerEl)
-        .setName('Force Full Sync')
-        .setDesc('Clears sync metadata and re-analyzes all files. Use if sync state becomes corrupted.');
+        .setName('Force full sync')
+        .setDesc('Forgets sync history and compares every file again. Use it if sync gets stuck.');
 
       let confirmationTimeout: number | null = null;
       let isAwaitingConfirmation = false;
 
       forceFullSyncSetting.addButton((button) =>
         button
-          .setButtonText('Force Full Sync')
+          .setButtonText('Force full sync')
           .onClick(async () => {
             if (!isAwaitingConfirmation) {
               // First click: turn red and ask for a second click (ADVN-03)
@@ -480,7 +472,7 @@ export class AittaSettingTab extends PluginSettingTab {
               // Reset after 3 seconds
               confirmationTimeout = window.setTimeout(() => {
                 isAwaitingConfirmation = false;
-                button.setButtonText('Force Full Sync');
+                button.setButtonText('Force full sync');
                 button.buttonEl.removeClass('mod-warning');
                 confirmationTimeout = null;
               }, 3000);
@@ -501,14 +493,14 @@ export class AittaSettingTab extends PluginSettingTab {
                 new Notice('Sync metadata cleared. Starting fresh analysis...');
 
                 // Reset button
-                button.setButtonText('Force Full Sync');
+                button.setButtonText('Force full sync');
                 button.setDisabled(false);
 
                 // Trigger normal sync preview (ADVN-04)
                 this.plugin.triggerSync();
               } catch (error: any) {
                 new Notice(`Failed to clear sync metadata: ${error.message || 'Unknown error'}`);
-                button.setButtonText('Force Full Sync');
+                button.setButtonText('Force full sync');
                 button.setDisabled(false);
               }
             }
@@ -521,12 +513,12 @@ export class AittaSettingTab extends PluginSettingTab {
         this.plugin.settings.previousBucketPrefix !== this.plugin.settings.bucketPrefix
       ) {
         const migrateSetting = new Setting(containerEl)
-          .setName('Migrate Files from Old Prefix')
-          .setDesc(`Migrate files from "${this.plugin.settings.previousBucketPrefix}" to "${this.plugin.settings.bucketPrefix}". This copies all files to the new prefix location.`);
+          .setName('Migrate files from old prefix')
+          .setDesc(`Copies every file from "${this.plugin.settings.previousBucketPrefix}" to "${this.plugin.settings.bucketPrefix}".`);
 
         migrateSetting.addButton((button) =>
           button
-            .setButtonText('Migrate Files from Old Prefix')
+            .setButtonText('Migrate')
             .setCta()
             .onClick(async () => {
               button.setDisabled(true);
@@ -564,7 +556,7 @@ export class AittaSettingTab extends PluginSettingTab {
                 this.display();
               } catch (error: any) {
                 new Notice(`Migration failed: ${error.message || 'Unknown error'}`);
-                button.setButtonText('Migrate Files from Old Prefix');
+                button.setButtonText('Migrate');
                 button.setDisabled(false);
               }
             })
@@ -575,7 +567,7 @@ export class AittaSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName('Troubleshooting').setHeading();
     new Setting(containerEl)
       .setName('Copy diagnostic report')
-      .setDesc('Copies the plugin and Obsidian versions, platform, a settings summary, the last sync result and recent log lines, for a bug report. Keys, the bucket name and the prefix are removed; file names from the log are included, so read it before posting it publicly.')
+      .setDesc('For bug reports. Keys and bucket details are removed; file names are not.')
       .addButton((button) =>
         button
           .setButtonText('Copy diagnostic report')

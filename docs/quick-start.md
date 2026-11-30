@@ -47,12 +47,12 @@ The plugin reads these values from Obsidian settings. Developers running `npm ru
 ```
 Access Key ID:     [paste from QConsole]
 Secret Access Key: [paste from QConsole]
-Bucket Name:       [your bucket name]
+Bucket name:       [your bucket name]
 ```
 
-### Step 3: Test Connection
+### Step 3: Test connection
 
-Click **"Test Connection"**
+Click **"Test connection"**
 - Success: `✓ Connected to bucket 'your-bucket' on QStorage`
 - Error: Double-check credentials and bucket name
 
@@ -75,12 +75,12 @@ Click **"Sync Now"** whenever you want to sync:
 - After making important changes
 - From the **Sync status** row in settings
 
-### Enable Auto-Sync (Optional)
+### Enable auto-sync (Optional)
 
 Once comfortable with the plugin:
 
 1. **Settings → Aitta Sync**
-2. Turn on **Enable Auto-Sync**
+2. Turn on **Enable auto-sync**
 3. Plugin now syncs automatically (3s after you stop typing)
 
 ---
@@ -143,9 +143,9 @@ To recover a copy retained in QStorage, open the command palette and choose **Ai
 
 ### Files Not Syncing?
 
-1. Click "Test Connection" first
+1. Click "Test connection" first
 2. Check file isn't in exclusion patterns
-3. Try "Force Full Sync" (Advanced settings)
+3. Try "Force full sync" (Advanced settings)
 
 ### Plugin Not Showing Up?
 

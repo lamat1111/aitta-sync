@@ -9,7 +9,7 @@ You need two devices that sync the same bucket and prefix, for example your phon
 ## Before you start
 
 1. Follow the [beta installation instructions](../README.md#install-the-beta) on both devices. Enter the same Access Key and Secret Key, choose **Save keys**, then enter the same Bucket and Bucket Prefix (for example `beta-test/`).
-2. Press **Test Connection** on both. It must say the bucket is readable and writable.
+2. Press **Test connection** on both. It must say the bucket is readable and writable.
 3. Note your device model, operating system version and Obsidian version (Settings, About).
 
 ## Checks
@@ -21,7 +21,7 @@ You need two devices that sync the same bucket and prefix, for example your phon
 | 3 | Edit that note on the computer, sync the computer, then sync the phone | The phone shows the edit, still only one copy |
 | 4 | Delete a note on the phone, sync the phone, then sync the computer | Gone on both; a copy is in the computer's `.trash/` folder |
 | 5 | Edit the same note on both devices, sync the computer, then the phone, choose **Keep both** | Both versions end up on both devices (one named `...-conflict-<date>`) |
-| 6 | Turn on **Enable Auto-Sync** on the phone, edit a note on the computer and sync it, then wait with Obsidian open on the phone | The change arrives within the check interval (5 minutes by default) |
+| 6 | Turn on **Enable auto-sync** on the phone, edit a note on the computer and sync it, then wait with Obsidian open on the phone | The change arrives within the check interval (5 minutes by default) |
 | 7 | With auto-sync on, edit a note on the phone, switch to another app straight away, come back after 2 minutes | The status bar does not stay on "Syncing"; the edit reaches the computer; no duplicate or lost text |
 | 8 | Turn on airplane mode and sync the phone | A clear network error; nothing is deleted. Turn airplane mode off: the next sync completes |
 | 9 | Add a photo or PDF of about 20 MB on the computer, sync both | It opens on the phone, same size |

@@ -216,18 +216,6 @@ export class ExclusionEngine {
     return filePaths.filter(path => this.isExcluded(path)).length;
   }
 
-  /**
-   * Get default exclusion patterns (static method for UI display)
-   *
-   * @returns Array of default patterns
-   */
-  static getDefaultPatterns(): string[] {
-    return [
-      '.obsidian/workspace.json',
-      '.obsidian/workspace-mobile.json',
-      '.trash/**',
-    ];
-  }
 
   /**
    * Lightweight glob matcher

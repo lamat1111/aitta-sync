@@ -50,12 +50,12 @@ Access plugin settings: **Settings → Aitta Sync**
 - Format: Long alphanumeric string
 - Masked in settings and omitted from error messages. After entering both keys, choose **Save keys**
 
-**Bucket Name** (required)
+**Bucket name** (required)
 - Name of your QStorage bucket
 - Format: Must exist in QConsole before use
 - Example: `my-obsidian-vault`
 
-**Bucket Prefix** (optional)
+**Bucket prefix** (optional)
 - Organize multiple vaults in one bucket
 - Format: Folder-like name (e.g., `vault-personal`). A trailing `/` is added automatically
 - Use case: Store multiple vaults without separate buckets
@@ -72,9 +72,9 @@ Access plugin settings: **Settings → Aitta Sync**
 - Value: `q-world-1`
 - Purpose: QStorage region identifier
 
-#### Test Connection
+#### Test connection
 
-**Button: Test Connection**
+**Button: Test connection**
 - Validates credentials and bucket access
 - Uses S3 `ListObjectsV2` to verify access
 - Success message: `✓ Connected to bucket 'your-bucket' on QStorage`
@@ -87,7 +87,7 @@ Access plugin settings: **Settings → Aitta Sync**
 
 #### Auto-Sync Toggle
 
-**Enable Auto-Sync**
+**Enable auto-sync**
 - Default: **OFF** (must opt-in for safety)
 - When enabled: Syncs when Obsidian starts, after file changes (3 seconds of inactivity, at most 5 seconds), and at a regular interval to pick up changes from other devices
 - Interval: "Check for changes from other devices" (every minute, 5 minutes (default), 15 minutes, hour, or never)
@@ -114,7 +114,7 @@ If a manual sync reports a problem, **Retry** checks again and opens a fresh pre
 
 #### Pause/Resume Button
 
-**Button: Pause Auto-Sync / Resume Auto-Sync**
+**Button: Pause auto-sync / Resume auto-sync**
 - Pauses automatic syncing temporarily
 - Manual "Sync Now" still works when paused
 - State persists across Obsidian restarts
@@ -145,6 +145,8 @@ If a manual sync reports a problem, **Retry** checks again and opens a fresh pre
 - `workspace-mobile.json` - Mobile layout (device-specific)
 - `.trash/` - Obsidian's vault trash. Never synced. Files deleted on another device are moved here when you select Obsidian trash
 
+Hidden files and folders (names starting with a dot) are skipped too, except `.obsidian` and the folders listed under **Also sync these hidden folders**. Obsidian itself ignores them; most are caches or tools for one computer. See [Settings, plugins and hidden folders](../README.md#settings-plugins-and-hidden-folders).
+
 #### Custom Exclusion Examples
 
 ```
@@ -169,9 +171,9 @@ drafts/*.md              # Exclude drafts folder
 
 ### Advanced Settings
 
-#### Force Full Sync
+#### Force full sync
 
-**Button: Force Full Sync**
+**Button: Force full sync**
 - Re-analyzes all files from scratch
 - Clears this device's sync history
 - Shows sync preview as normal
@@ -191,9 +193,9 @@ drafts/*.md              # Exclude drafts folder
 
 **Warning:** Shows preview before applying changes - safe to use.
 
-#### Migrate Files from Old Prefix
+#### Migrate files from old prefix
 
-**Button: Migrate Files from Old Prefix**
+**Button: Migrate files from old prefix**
 - Only visible after changing bucket prefix
 - Copies files from old prefix to new prefix in QStorage
 - Old files are kept; delete them in QConsole once you are happy
@@ -466,7 +468,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 - Can retry failed files separately
 
 **Metadata corruption:**
-- Use "Force Full Sync" to rebuild metadata
+- Use "Force full sync" to rebuild metadata
 - Compares all files from scratch
 
 **Network instability:**
@@ -483,7 +485,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Steps:**
 1. Install and enable plugin
 2. Enter QStorage credentials in settings
-3. Click "Test Connection" to verify
+3. Click "Test connection" to verify
 4. Click "Sync Now"
 5. Review preview (likely all uploads for first sync)
 6. Click **Apply sync**
@@ -700,12 +702,12 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Symptoms:** Click "Sync Now", nothing happens or errors
 
 **Solutions:**
-1. **Test Connection first:** Click "Test Connection" in settings
+1. **Test connection first:** Click "Test connection" in settings
 2. **Check credentials:** Verify Access Key, Secret Key, Bucket Name
 3. **Check bucket exists:** Create bucket in QConsole if needed
 4. **Check network:** Verify internet connection
 5. **Check error messages:** Status bar shows specific error
-6. **Force Full Sync:** Clear metadata and retry
+6. **Force full sync:** Clear metadata and retry
 7. **Check console:** `Ctrl+Shift+I` → Console tab for details
 
 ### Files Not Syncing
@@ -717,7 +719,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 2. **Check file permissions:** Verify file is accessible in Obsidian
 3. **Check file size:** Very large files may timeout (retry)
 4. **Check timestamps:** Files with matching timestamps skipped
-5. **Force Full Sync:** Re-analyze all files
+5. **Force full sync:** Re-analyze all files
 6. **Check console:** Errors logged for specific files
 
 ### Conflicts Not Resolving
@@ -728,7 +730,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 1. **Check timestamps:** System clock synchronized on all devices?
 2. **Check auto-sync:** Disable auto-sync temporarily on one device
 3. **Manual resolution:** Use "Keep Both", rename/delete duplicate
-4. **Force Full Sync:** Reset sync state on all devices
+4. **Force full sync:** Reset sync state on all devices
 5. **Check file changes:** File actually being edited on multiple devices?
 
 ### Status Bar Not Updating
@@ -740,7 +742,7 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 2. **Click status bar:** Opens settings, may trigger refresh
 3. **Reload plugins:** Settings → Community plugins → Reload
 4. **Check console:** Error may have occurred silently
-5. **Force Full Sync:** Reset sync state
+5. **Force full sync:** Reset sync state
 
 ### Slow Sync Performance
 
@@ -758,9 +760,9 @@ Click the desktop status bar to open plugin settings. On mobile, open the settin
 **Symptoms:** Persistent sync errors, inconsistent state
 
 **Solutions:**
-1. **Force Full Sync:** Clears and rebuilds metadata
+1. **Force full sync:** Clears and rebuilds metadata
 2. **Delete local metadata:** `.obsidian/plugins/aitta-sync/sync-state.json`, then restart Obsidian
-3. **Last resort:** Force Full Sync on every device, one device at a time
+3. **Last resort:** Force full sync on every device, one device at a time
 
 ## Security & Privacy
 
@@ -802,11 +804,13 @@ Older backups can still contain the original settings file with readable keys. C
 **What gets synced:**
 - Your vault files (notes, attachments, etc.)
 - File metadata (modification times, sizes)
+- Obsidian settings, themes and plugins (the `.obsidian` folder), unless you turn off **Sync community plugins** or **Sync other Obsidian configuration** on that device
+- Hidden folders you list under **Also sync these hidden folders**
 
 **What does NOT get synced:**
 - Plugin credentials (local only)
 - Sync state (each device keeps its own, see [Metadata Tracking](#metadata-tracking))
-- Obsidian settings, themes and plugins (the `.obsidian` folder)
+- Other files and folders whose names start with a dot, such as `.git` or plugin caches like `.smart-env`
 - System files or OS data
 - Other Obsidian vaults
 
@@ -948,4 +952,4 @@ Beta testers: see the [beta test checklist](beta-testing.md).
 *Last updated: 2026-11-29*
 _Plugin version: 1.0.0_
 
-*Last updated: 2026-11-29*
+*Last updated: 2026-11-30*

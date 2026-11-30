@@ -65,27 +65,33 @@ Reopen Obsidian on each device. In **Settings > Community plugins**, turn off Re
 
 1. Create a bucket and get access keys in [QConsole](https://qconsole.quilibrium.com).
 2. In **Settings > Aitta Sync**, enter your access keys and choose **Save keys**. Enter your bucket name and test prefix (for example, `beta-test/`). Use the same bucket and prefix on each test device.
-3. Run **Test Connection** on both devices. Leave **Enable Auto-Sync** off for the first test.
+3. Run **Test connection** on both devices. Leave **Enable auto-sync** off for the first test.
 4. Create a sample note on one device. Choose **Sync Now** in the **Sync status** row, check that the preview shows the expected upload, and choose **Apply sync**. On the second device, repeat the sync and check that the note opens there.
 5. Use the [beta test checklist](docs/beta-testing.md) for edits, deletions, conflicts, and instructions for reporting results.
 
 For agent-assisted setup, point your agent to the [QStorage setup skill](skills/qstorage-setup/SKILL.md). It includes a sample IAM policy scoped to one bucket.
 
-**Keep plugins and settings separate on mobile.** By default, Aitta Sync can copy your Obsidian settings, community plugins, and enabled-plugin list between devices. Before the first sync on a device where you want a separate setup, add `.obsidian/**` on its own line under **Settings > Aitta Sync > Exclude Patterns**. If you use a custom Obsidian configuration folder, substitute its name. The exclusion applies only to that device, so your desktops can still share their configuration.
+## Settings, plugins and hidden folders
 
-If you already started a sync, let it finish and check the next sync preview after adding the pattern. Files already copied to the device or QStorage stay in place. You can disable unwanted plugins in **Settings > Community plugins** once the exclusion is active.
+**Settings and plugins.** Aitta syncs your Obsidian configuration folder (`.obsidian`): settings, community plugins, and which plugins are on. To keep a separate setup on one device, such as a phone, turn off **Sync community plugins** or **Sync other Obsidian configuration** on that device before its first sync. The switches apply only to that device, so your desktops can still share their configuration.
+
+Turning a switch off never deletes anything: copies already on the device or in QStorage stay where they are. When you turn it back on, Aitta compares the copies as on a first sync. Identical files are kept, and different ones become conflicts for you to choose.
+
+**Hidden folders.** Obsidian ignores files and folders whose names start with a dot, and so does Aitta, except `.obsidian`. Most are caches that each device rebuilds, like `.smart-env` from Smart Connections, or tools for one computer, like `.git` and `.vscode`. If a plugin keeps data you need on every device in a hidden folder, add it under **Also sync these hidden folders**, one per line. This also applies only to the device where you set it.
+
+Hidden files synced by Aitta 1.0.5 or earlier stay where they are. Aitta stops tracking them without deleting anything.
 
 ## Sync and recover files
 
 - **Sync status** shows when Aitta is checking, how many files auto-sync has processed, and the last result. On desktop, click the status bar item to open the same settings.
 - The preview lists uploads, downloads, conflicts, and removals. It shows removal counts separately for QStorage and the current device and explains where copies can be recovered. Choose **Apply sync**, or **Resolve conflicts** when two versions need review. **Keep both** is the initial choice for each conflict.
-- **Enable Auto-Sync** is off by default. When enabled, it checks on startup, on file changes, and on the configured interval. It pauses for conflicts or many deletions. Choose **Review sync** to see a fresh preview.
+- **Enable auto-sync** is off by default. When enabled, it checks on startup, on file changes, and on the configured interval. Each interval check lists your files in QStorage, about one request per 1,000 files. It pauses for conflicts or many deletions. Choose **Review sync** to see a fresh preview.
 - To stop before closing Obsidian, click **Pause** and wait for **Auto-sync paused**. Active file operations finish and their results are saved. **Resume** checks the vault again. If an interrupted overwrite leaves uncertain contents, Aitta keeps both copies and reports the recovery path in the diagnostic report.
 - Obsidian's **Deleted files** setting controls how removals on this device are handled. QStorage can keep remote removals for 30 days (the default) or indefinitely, or skip keeping a copy. Use the same retention setting on devices sharing a bucket and prefix.
 - To recover a copy kept in QStorage, open the command palette and choose **Aitta Sync: Restore deleted file**. Search by vault path and choose the deletion date. If the original path is occupied, the plugin asks before restoring under a different name.
 - If a manual sync runs into problems, use **Retry** to recheck the preview. **Copy diagnostic report** removes credentials, bucket names, and prefixes. Review the report before sharing it, since logs can include file paths.
 
-Workspace layouts and vault trash are excluded by default. Add your own glob patterns in **Exclude Patterns**. The [user guide](docs/user-guide.md) covers exclusions, prefix migration, and troubleshooting.
+Workspace layouts and vault trash are excluded by default. Add your own glob patterns in **Exclude patterns**. The [user guide](docs/user-guide.md) covers exclusions, prefix migration, and troubleshooting.
 
 ## Current limitations
 

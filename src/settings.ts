@@ -27,6 +27,16 @@ export interface AittaSettings {
   pullIntervalMinutes: number;  // 0 = only sync on local changes
 }
 
+/**
+ * Settings for a vault with no saved Aitta settings. Plugins often break or
+ * slow down on mobile, so a new mobile install starts without syncing them.
+ * Saved settings are never changed: devices already syncing keep doing so.
+ */
+export function initialSettings(saved: Partial<AittaSettings> | null | undefined, isMobile: boolean): AittaSettings {
+  const fresh = !saved || Object.keys(saved).length === 0;
+  return { ...DEFAULT_SETTINGS, ...(fresh && isMobile ? { syncCommunityPlugins: false } : {}), ...saved };
+}
+
 export const DEFAULT_SETTINGS: AittaSettings = {
   accessKeyId: '',
   secretAccessKey: '',

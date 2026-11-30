@@ -274,3 +274,13 @@ test('an iCloud-evicted config file is left alone, not deleted from QStorage', a
   assert.equal(result.deleted, 0);
   assert.equal(s3.text(`vault/${path}`), 'settings');
 });
+
+test('a new mobile install starts without syncing plugins; saved settings are never changed', async () => {
+  const { initialSettings } = await import('../../src/settings');
+  assert.equal(initialSettings(null, true).syncCommunityPlugins, false);
+  assert.equal(initialSettings({}, true).syncCommunityPlugins, false);
+  assert.equal(initialSettings(null, false).syncCommunityPlugins, true);
+  assert.equal(initialSettings({ bucketName: 'b' }, true).syncCommunityPlugins, true);
+  assert.equal(initialSettings({ syncCommunityPlugins: true }, true).syncCommunityPlugins, true);
+  assert.equal(initialSettings(null, true).syncObsidianConfig, true);
+});

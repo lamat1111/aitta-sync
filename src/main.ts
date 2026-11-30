@@ -1,6 +1,6 @@
 import { Plugin, Notice, Platform, addIcon } from 'obsidian';
 import { AITTA_ICON_ID, AITTA_ICON_SVG } from './icon';
-import { AittaSettings, DEFAULT_SETTINGS, AittaSettingTab } from './settings';
+import { AittaSettings, initialSettings, AittaSettingTab } from './settings';
 import { SyncEngine } from './sync-engine';
 import { SyncPreviewModal, type SyncReport } from './sync-preview-modal';
 import { openTrashRecovery } from './restore-trash-modal';
@@ -144,7 +144,7 @@ export default class AittaPlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    this.settings = initialSettings(await this.loadData(), Platform.isMobile);
     this.credentials = new CredentialStorage(this.app);
     await this.credentials.load(this.settings, data => this.saveData(data));
   }

@@ -73,7 +73,7 @@ For agent-assisted setup, point your agent to the [QStorage setup skill](skills/
 
 ## Settings, plugins and hidden folders
 
-**Settings and plugins.** Aitta syncs your Obsidian configuration folder (`.obsidian`): settings, community plugins, and which plugins are on. To keep a separate setup on one device, such as a phone, turn off **Sync community plugins** or **Sync other Obsidian configuration** on that device before its first sync. The switches apply only to that device, so your desktops can still share their configuration.
+**Settings and plugins.** Aitta syncs your Obsidian configuration folder (`.obsidian`): settings, community plugins, and which plugins are on. To keep a separate setup on one device, such as a phone, turn off **Sync community plugins** or **Sync other Obsidian configuration** on that device before its first sync. New mobile installs start with **Sync community plugins** off. The switches apply only to that device, so your desktops can still share their configuration.
 
 Turning a switch off never deletes anything: copies already on the device or in QStorage stay where they are. When you turn it back on, Aitta compares the copies as on a first sync. Identical files are kept, and different ones become conflicts for you to choose.
 

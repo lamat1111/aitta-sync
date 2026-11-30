@@ -71,6 +71,10 @@ Reopen Obsidian on each device. In **Settings > Community plugins**, turn off Re
 
 For agent-assisted setup, point your agent to the [QStorage setup skill](skills/qstorage-setup/SKILL.md). It includes a sample IAM policy scoped to one bucket.
 
+**Keep plugins and settings separate on mobile.** By default, Aitta Sync can copy your Obsidian settings, community plugins, and enabled-plugin list between devices. Before the first sync on a device where you want a separate setup, add `.obsidian/**` on its own line under **Settings > Aitta Sync > Exclude Patterns**. If you use a custom Obsidian configuration folder, substitute its name. The exclusion applies only to that device, so your desktops can still share their configuration.
+
+If you already started a sync, let it finish and check the next sync preview after adding the pattern. Files already copied to the device or QStorage stay in place. You can disable unwanted plugins in **Settings > Community plugins** once the exclusion is active.
+
 ## Sync and recover files
 
 - **Sync status** shows when Aitta is checking, how many files auto-sync has processed, and the last result. On desktop, click the status bar item to open the same settings.

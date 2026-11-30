@@ -134,6 +134,12 @@
   color: var(--text-error);
 }
 
+.aitta-section-note {
+  margin: -0.5em 0 1em;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
 .aitta-file-list {
   padding: 0.5em 1em;
 }

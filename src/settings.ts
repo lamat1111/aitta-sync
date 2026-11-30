@@ -18,6 +18,7 @@ export interface AittaSettings {
   excludePatterns: string;  // One pattern per line
   syncCommunityPlugins: boolean;
   syncObsidianConfig: boolean;
+  extraHiddenFolders: string;  // One hidden folder per line, synced besides the config folder
   previousBucketPrefix: string;  // Tracks old prefix for migration
   autoSyncEnabled: boolean;
   autoSyncPaused: boolean;
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS: AittaSettings = {
   excludePatterns: '',
   syncCommunityPlugins: true,
   syncObsidianConfig: true,
+  extraHiddenFolders: '',
   previousBucketPrefix: '',
   autoSyncEnabled: false,
   autoSyncPaused: false,
@@ -49,6 +51,7 @@ export class AittaSettingTab extends PluginSettingTab {
   private pauseRow?: Setting;
   private pauseButton?: ButtonComponent;
   private credentialDraft?: Pick<AittaSettings, 'accessKeyId' | 'secretAccessKey'>;
+  private hiddenFoldersEdited = false;
 
   constructor(app: App, plugin: AittaPlugin) {
     super(app, plugin);
@@ -60,7 +63,15 @@ export class AittaSettingTab extends PluginSettingTab {
     this.statusRow = this.pauseRow = undefined;
     this.syncButton = this.resultButton = this.pauseButton = undefined;
     // Apply connection changes the user typed but did not leave the field for.
-    void this.plugin.flushReinitialize();
+    if (this.hiddenFoldersEdited) this.applyHiddenFolders();
+    else void this.plugin.flushReinitialize();
+  }
+
+  private applyHiddenFolders(): void {
+    if (!this.hiddenFoldersEdited) return;
+    this.hiddenFoldersEdited = false;
+    this.plugin.scheduleReinitialize();
+    void this.plugin.flushReinitialize().then(() => this.refreshIfIdle());
   }
 
   refreshSyncStatus(): void {
@@ -375,6 +386,30 @@ export class AittaSettingTab extends PluginSettingTab {
             }
           }
         });
+      });
+
+    new Setting(containerEl)
+      .setName('Also sync these hidden folders')
+      .setDesc(createFragment(frag => {
+        frag.appendText('Obsidian ignores files and folders whose name starts with a dot, so Aitta skips them too, except the Obsidian configuration folder. Most are caches that each device rebuilds (.smart-env) or tools for one computer (.git, .vscode).');
+        frag.createEl('br');
+        frag.appendText('List a hidden folder here, one per line, only if a plugin keeps data in it that you need on every device. Applies to this device only.');
+      }))
+      .addTextArea(text => {
+        text
+          .setPlaceholder('.my-plugin-data')
+          .setValue(this.plugin.settings.extraHiddenFolders)
+          .onChange(async value => {
+            // Rebuilt only when the user leaves the field: a rebuild pauses the
+            // history of every folder missing from the list, and a half-typed
+            // name would pause the real one.
+            this.plugin.settings.extraHiddenFolders = value;
+            this.hiddenFoldersEdited = true;
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.addEventListener('change', () => this.applyHiddenFolders());
+        text.inputEl.rows = 3;
+        text.inputEl.cols = 50;
       });
 
     // Auto-Sync section (only show if credentials configured)

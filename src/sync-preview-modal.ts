@@ -27,8 +27,11 @@ export interface SyncReport {
   errors?: Array<{ path: string; error: string }>;
   skipped?: Array<{ path: string; reason: string }>;
   unreadable?: string[];
+  unreadableReasons?: Record<string, string>;
   duplicateNames?: string[];
 }
+
+const UNREADABLE_NOTE = 'Aitta left these files exactly as they are on this device and in QStorage. Open the list to see why. Most clear up on the next sync.';
 
 export function localDeletionHeading(app: App, option = localTrashOption(app)): string {
   switch (option) {
@@ -150,7 +153,10 @@ export class SyncPreviewModal extends Modal {
         const summary = `${plural(plan.unreadable.length, 'file')} could not be checked`;
         this.plugin.recordSync('manual', summary);
         this.plugin.reportSyncProblem(summary);
-        const report = { summary, needsAttention: true, unreadable: plan.unreadable, duplicateNames: plan.duplicateNames };
+        const report = {
+          summary, needsAttention: true, unreadable: plan.unreadable,
+          unreadableReasons: plan.unreadableReasons, duplicateNames: plan.duplicateNames,
+        };
         this.plugin.rememberManualResult(this.syncEngine, report);
         this.renderResult(report);
         return;
@@ -255,17 +261,20 @@ export class SyncPreviewModal extends Modal {
     if (plan.conflicts.length > 0) this.renderSection(containerEl, 'Conflicts', plan.conflicts.length, toItems(plan.conflicts), false, true);
     if (plan.deletions.length > 0) this.renderSection(containerEl, 'Delete from QStorage', plan.deletions.length, toItems(plan.deletions), false, plan.massDeletion);
     if (plan.localDeletions.length > 0) this.renderSection(containerEl, 'Missing from QStorage', plan.localDeletions.length, toItems(plan.localDeletions), false, true);
-    if (plan.unreadable.length > 0) this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length, this.unreadableItems(plan.unreadable), false, true);
+    if (plan.unreadable.length > 0) {
+      this.renderSection(containerEl, 'Could not be checked', plan.unreadable.length,
+        this.unreadableItems(plan.unreadable, plan.unreadableReasons, plan.duplicateNames), false, true, UNREADABLE_NOTE);
+    }
     if (plan.excludedCount > 0) this.renderSection(containerEl, 'Excluded', plan.excludedCount, [], true);
     if (plan.unchanged.length > 0) this.renderSection(containerEl, 'Unchanged', plan.unchanged.length, toItems(plan.unchanged), true);
   }
 
-  private unreadableItems(unreadable: string[], duplicateNames: string[] = this.plan?.duplicateNames ?? []): Array<{ path: string; reason: string }> {
+  private unreadableItems(unreadable: string[], reasons: Record<string, string> = {}, duplicateNames: string[] = []): Array<{ path: string; reason: string }> {
     return unreadable.map(p => ({
       path: p,
-      reason: duplicateNames.includes(p)
+      reason: reasons[p] ?? (duplicateNames.includes(p)
         ? 'this name exists twice in different Unicode forms; rename one of them'
-        : 'could not read file info; retried next sync',
+        : 'could not read file info; tried again next sync'),
     }));
   }
 
@@ -275,12 +284,15 @@ export class SyncPreviewModal extends Modal {
     count: number,
     files: Array<{ path: string; reason: string }>,
     collapsedByDefault: boolean,
-    highlight = false
+    highlight = false,
+    note?: string,
   ) {
     const details = containerEl.createEl('details', { cls: 'aitta-section' });
     if (!collapsedByDefault && count <= 12) details.setAttribute('open', '');
     if (highlight) details.addClass('aitta-section-conflict');
     details.createEl('summary', { text: `${title} (${count})` });
+    // Outside the collapsible part, so it reads even when the list is long and closed.
+    if (note) containerEl.createEl('p', { cls: 'aitta-section-note', text: note });
 
     if (files.length === 0) return;
     const renderFiles = () => {
@@ -327,6 +339,12 @@ export class SyncPreviewModal extends Modal {
       resolutions?.length ? plural(resolutions.length, 'conflict resolution') : '',
     ].filter(Boolean).join(', ');
     if (approved) contentEl.createDiv({ cls: 'aitta-summary', text: approved });
+    if (plan.downloads.length) {
+      contentEl.createDiv({ text: 'Visible vault files appear in the file explorer as Obsidian indexes them. The download count can also include hidden files.' });
+    }
+    if (Platform.isMobile) {
+      contentEl.createDiv({ text: 'Keep Obsidian in the foreground. Closing the app stops sync. Reopen Obsidian and run Aitta Sync: Sync Now to check what is left.' });
+    }
     const loadingEl = contentEl.createDiv({ cls: 'aitta-loading aitta-scroll' });
     const recheckMessage = plan.deletions.length || plan.localDeletions.length
       ? 'Checking the vault for changes made since your review…' : 'Checking the reviewed files…';
@@ -356,7 +374,7 @@ export class SyncPreviewModal extends Modal {
         }
         case 'apply':
           update('Applying file changes…', {
-            ...progress, text: `${progress.done} of ${progress.total} files processed`,
+            ...progress, text: `${progress.done} of ${progress.total} processed · ${progress.downloaded} downloaded · ${progress.failed} failed`,
           }, progress.path);
           break;
         case 'verify':
@@ -416,7 +434,8 @@ export class SyncPreviewModal extends Modal {
         followUpPaths: needsAttention && !this.reviewPaths && !keptLocally
           ? [...new Set([...errors.map(e => e.path), ...skipped.map(s => s.path), ...result.unreadable])]
           : undefined,
-        needsAttention, errors, skipped, unreadable: result.unreadable, duplicateNames: result.duplicateNames,
+        needsAttention, errors, skipped, unreadable: result.unreadable,
+        unreadableReasons: result.unreadableReasons, duplicateNames: result.duplicateNames,
       };
       new Notice(`${needsAttention ? 'Sync needs attention' : 'Sync complete'}\n${report.summary}`, 10000);
       logger.info(message);
@@ -453,7 +472,7 @@ export class SyncPreviewModal extends Modal {
   }
 
   private renderResult({
-    summary, needsAttention, errors = [], skipped = [], unreadable = [], duplicateNames, followUpPaths,
+    summary, needsAttention, errors = [], skipped = [], unreadable = [], unreadableReasons, duplicateNames, followUpPaths,
   }: SyncReport) {
     const { contentEl } = this;
     contentEl.empty();
@@ -470,7 +489,8 @@ export class SyncPreviewModal extends Modal {
       this.renderSection(problems, 'Not applied yet', skipped.length, skipped.map(s => ({ path: s.path, reason: s.reason })), false);
     }
     if (unreadable.length > 0) {
-      this.renderSection(problems, 'Could not be checked', unreadable.length, this.unreadableItems(unreadable, duplicateNames), false, true);
+      this.renderSection(problems, 'Could not be checked', unreadable.length,
+        this.unreadableItems(unreadable, unreadableReasons, duplicateNames), false, true, UNREADABLE_NOTE);
     }
     const buttons = contentEl.createDiv({ cls: 'aitta-buttons' });
     buttons.createEl('button', { text: 'Close', cls: needsAttention ? undefined : 'mod-cta' })

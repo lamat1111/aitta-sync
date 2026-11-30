@@ -20,9 +20,40 @@ import { canonicalPath } from './path-names';
  * - .obsidian/plugins/aitta-sync/sync-state.json (EXCL-07)
  * - the same file under the pre-rename plugin folder, still present in older vaults
  */
+/** A path with a file or folder name starting with a dot. Obsidian never indexes these. */
+export function isHiddenPath(path: string): boolean {
+  return path.split('/').some(segment => segment.startsWith('.'));
+}
+
+/**
+ * Files an operating system creates for itself inside synced hidden folders:
+ * iCloud placeholders for evicted files (".name.icloud") and macOS ".DS_Store".
+ */
+function isDeviceOnlyFile(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return name === '.DS_Store' || (name.startsWith('.') && name.endsWith('.icloud') && name.length > '..icloud'.length);
+}
+
+/**
+ * Parse the "extra hidden folders" setting: one vault-relative folder per line.
+ * Only folders whose path is hidden are kept (anything else is already synced
+ * through Obsidian's index), and entries that climb out of the vault are dropped.
+ */
+export function parseHiddenFolders(text: string | undefined): string[] {
+  const folders = new Set<string>();
+  for (const line of (text ?? '').split('\n')) {
+    const folder = canonicalPath(line.trim().replace(/^\/+|\/+$/g, ''));
+    const segments = folder.split('/');
+    if (!folder || segments.some(s => s === '' || s === '.' || s === '..')) continue;
+    if (isHiddenPath(folder)) folders.add(folder);
+  }
+  return [...folders];
+}
+
 export class ExclusionEngine {
   private userPatterns: string[];
   private configPrefix: string;
+  private hiddenFolders: string[];
   private defaultPatterns: string[] = [
     '.obsidian/workspace.json',
     '.obsidian/workspace-mobile.json',
@@ -45,6 +76,43 @@ export class ExclusionEngine {
     if (downloadStaging) this.downloadStaging = canonicalPath(downloadStaging);
     // Paths and patterns are compared in NFC, so "Città/**" matches however the device spells it.
     this.userPatterns = config.userPatterns.map(canonicalPath);
+    this.hiddenFolders = (config.hiddenFolders ?? []).map(canonicalPath);
+  }
+
+  /**
+   * Hidden paths are synced only inside the config folder and the extra hidden
+   * folders this device lists. Everything else hidden (plugin caches such as
+   * .smart-env, .git, editor folders) stays on each device, like Obsidian Sync.
+   */
+  isHiddenOutOfScope(rawPath: string): boolean {
+    const path = canonicalPath(rawPath);
+    if (!isHiddenPath(path) || path.startsWith(this.configPrefix)) return false;
+    return !this.hiddenFolders.some(folder => path.startsWith(`${folder}/`));
+  }
+
+  /**
+   * Folders Aitta must list straight from disk, because Obsidian's index never
+   * contains them: the config folder (unless both config switches are off)
+   * and the extra hidden folders.
+   */
+  diskRoots(): string[] {
+    const roots: string[] = [];
+    if (this.config.syncCommunityPlugins !== false || this.config.syncObsidianConfig !== false) {
+      roots.push(this.configPrefix.slice(0, -1));
+    }
+    return [...roots, ...this.hiddenFolders];
+  }
+
+  /**
+   * Whether nothing under this folder can be synced, so a disk walk can skip
+   * it. User patterns are left to the per-file check: a glob that matches a
+   * folder name does not always match the files inside it.
+   */
+  skipsFolder(rawFolder: string): boolean {
+    const folder = `${canonicalPath(rawFolder)}/`;
+    if (this.downloadStaging && folder.startsWith(`${this.downloadStaging}/`)) return true;
+    const group = this.configSyncGroup(folder);
+    return Boolean(group && this.config[group] === false);
   }
 
   /** Identify the scope of a canonical vault path under the active config folder. */
@@ -65,6 +133,7 @@ export class ExclusionEngine {
   isExcluded(rawPath: string): boolean {
     const filePath = canonicalPath(rawPath);
     if (this.downloadStaging && filePath.startsWith(`${this.downloadStaging}/`)) return true;
+    if (this.isHiddenOutOfScope(filePath) || isDeviceOnlyFile(filePath)) return true;
     const group = this.configSyncGroup(filePath);
     if (group && this.config[group] === false) return true;
     // Check programmatic exclusions first (highest priority)

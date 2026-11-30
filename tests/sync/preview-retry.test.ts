@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { App } from 'obsidian';
+import { Platform } from 'obsidian';
 import AittaPlugin from '../../src/main';
 import { DEFAULT_SETTINGS } from '../../src/settings';
 import { SyncPreviewModal } from '../../src/sync-preview-modal';
@@ -42,6 +43,9 @@ test('Retry reopens the sync preview after Obsidian finishes closing the error m
   });
 
 test('approved sync explains the recheck and publishes failures after the modal is hidden', async t => {
+  const mobile = Platform.isMobile;
+  Object.assign(Platform, { isMobile: true });
+  t.after(() => Object.assign(Platform, { isMobile: mobile }));
   const app = {} as App;
   const target = { bucket: 'bucket', prefix: 'vault/' };
   let progress!: (update: PreviewProgress) => void;
@@ -76,14 +80,16 @@ test('approved sync explains the recheck and publishes failures after the modal 
   Object.assign(plugin, { manualPreview: preview });
   Object.assign(preview, {
     contentEl: element,
-    plan: { uploads: Array(8).fill({ path: 'note.md' }), downloads: [], deletions: [], localDeletions: [{ path: 'keep.md' }] },
+    plan: { uploads: Array(8).fill({ path: 'note.md' }), downloads: [{ path: 'download.md' }], deletions: [], localDeletions: [{ path: 'keep.md' }] },
     isOpen: true,
   });
 
   const execution = Reflect.apply(Reflect.get(preview, 'executeSyncWithResolutions'), preview, [null, true]);
   await Promise.resolve();
   assert.ok(rendered.includes('Sync approved'));
-  assert.ok(rendered.includes('8 uploads'));
+  assert.ok(rendered.includes('8 uploads, 1 download'));
+  assert.ok(rendered.some(line => line.includes('as Obsidian indexes them')));
+  assert.ok(rendered.some(line => line.includes('Closing the app stops sync. Reopen Obsidian and run Aitta Sync: Sync Now')));
   assert.ok(rendered.includes('Checking the vault for changes made since your review…'));
   progress({ stage: 'recheck', progress: { stage: 'timestamps', done: 75, total: 3098 } });
   assert.deepEqual(plugin.getSyncStatus().manualProgress, {
@@ -91,8 +97,8 @@ test('approved sync explains the recheck and publishes failures after the modal 
     count: '75 of 3098 QStorage timestamp checks complete',
   });
   preview.onClose();
-  progress({ stage: 'apply', path: 'note.md', total: 1, done: 0 });
-  assert.equal(plugin.getSyncStatus().manualProgress?.count, '0 of 1 files processed');
+  progress({ stage: 'apply', path: 'note.md', total: 1, done: 1, downloaded: 0, failed: 1 });
+  assert.equal(plugin.getSyncStatus().manualProgress?.count, '1 of 1 processed · 0 downloaded · 1 failed');
   complete({
     conflictResult: null, keptLocally: 0,
     result: {

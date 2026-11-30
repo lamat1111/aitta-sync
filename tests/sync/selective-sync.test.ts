@@ -44,7 +44,7 @@ for (const group of ['syncCommunityPlugins', 'syncObsidianConfig'] as const) {
   });
 }
 
-test('re-enabling sync leaves tracked configuration omitted from the vault index alone', async () => {
+test('re-enabling sync turns a differing hidden config file into a conflict, never an overwrite', async () => {
   const s3 = new FakeS3();
   const vault = new FakeVault();
   const path = '.obsidian/app.json';
@@ -54,9 +54,9 @@ test('re-enabling sync leaves tracked configuration omitted from the vault index
   vault.edit(path, 'local config');
 
   const { plan, result } = await sync(await makeDevice(s3, vault));
-  assert.deepEqual(plan.unreadable, [path]);
-  assert.equal(plan.downloads.length, 0);
-  assert.equal(result.downloaded, 0);
+  assert.deepEqual(plan.unreadable, []);
+  assert.deepEqual(plan.conflicts.map(action => action.path), [path]);
+  assert.equal(result.downloaded + result.uploaded, 0);
   assert.equal(vault.text(path), 'local config');
   assert.equal(s3.text(`vault/${path}`), 'shared config');
 });
@@ -86,11 +86,7 @@ for (const configDir of ['.obsidian', 'custom-config']) {
       const configFiles = [`${configDir}/app.json`, `${configDir}/snippets/example.css`];
       const manualExclusion = `${configDir}/appearance.json`;
       const sharedFiles = [...pluginFiles, ...configFiles, manualExclusion, 'note.md'];
-      for (const path of sharedFiles) {
-        // The fake index hides dot folders. Model config already shared from a desktop.
-        if (path.startsWith('.obsidian/')) s3.putForeign(`vault/${path}`, 'desktop');
-        else desktop.edit(path, 'desktop');
-      }
+      for (const path of sharedFiles) desktop.edit(path, 'desktop');
       await sync(await makeDevice(s3, desktop));
       await sync(await makeDevice(s3, android));
       for (const path of sharedFiles) assert.equal(android.text(path), 'desktop', path);
@@ -106,7 +102,8 @@ for (const configDir of ['.obsidian', 'custom-config']) {
         ...(syncObsidianConfig ? configFiles : []),
         'note.md',
       ];
-      assert.deepEqual([...plan.unchanged.map(action => action.path), ...plan.unreadable].sort(), included.sort());
+      assert.deepEqual(plan.unreadable, []);
+      assert.deepEqual(plan.unchanged.map(action => action.path).sort(), included.sort());
       assert.equal(plan.trackedFileCount, included.length);
 
       // Edits and a local removal in excluded paths must stay device-local.

@@ -23,7 +23,17 @@ test('Android reports an oversized remote file before starting its native downlo
   });
   const engine = await makeDevice(storage, vault);
 
-  const { result } = await engine.executePreviewed(await engine.analyze(), null);
+  const progress: Array<{ done: number; downloaded: number; failed: number }> = [];
+  const { result } = await engine.executePreviewed(await engine.analyze(), null, update => {
+    if (update.stage === 'apply') {
+      const { done, downloaded, failed } = update;
+      progress.push({ done, downloaded, failed });
+    }
+  });
+  assert.deepEqual(progress, [
+    { done: 0, downloaded: 0, failed: 0 },
+    { done: 1, downloaded: 0, failed: 1 },
+  ]);
   assert.equal(storage.gets, 0, 'the Android native transport must not receive an oversized GET');
   assert.equal(result.downloaded, 0);
   assert.match(result.errors.find(item => item.path === 'large.bin')?.error ?? '', /20 MiB Android download limit/);

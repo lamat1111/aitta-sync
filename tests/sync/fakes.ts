@@ -207,6 +207,10 @@ export class FakeVault {
   unstatable = new Set<string>();
   /** iCloud evicted files: stat reports the real size, reading returns nothing. */
   evicted = new Set<string>();
+  /** Folders whose adapter.list() fails, e.g. a permission error. */
+  unlistable = new Set<string>();
+  /** Whether adapter.trashSystem works (desktop) or returns false (mobile). */
+  hasSystemTrash = true;
   /** Folders created with mkdir (folders also exist implicitly through their files). */
   folders = new Set<string>();
 
@@ -312,6 +316,7 @@ export class FakeVault {
       if (!(await this.adapter.exists(p))) this.folders.add(this.nameForNew(p));
     },
     list: async (p: string) => {
+      if (this.unlistable.has(p)) throw new Error('EACCES ' + p);
       const children = (paths: Iterable<string>) => [...paths].filter(path =>
         path.startsWith(p + '/') && !path.slice(p.length + 1).includes('/'));
       return { files: children(this.files.keys()), folders: children(this.allFolders()) };
@@ -348,6 +353,24 @@ export class FakeVault {
         if (folder === p || folder.startsWith(p + '/')) this.folders.delete(folder);
       }
     },
+    remove: async (p: string) => {
+      if (this.resolve(p) === undefined) throw new Error('ENOENT ' + p);
+      this.remove(p);
+    },
+    trashLocal: async (p: string) => {
+      const key = this.resolve(p);
+      if (key === undefined) throw new Error('ENOENT ' + p);
+      this.files.set(`.trash/${key}`, this.files.get(key)!);
+      this.files.delete(key);
+    },
+    /** Like Obsidian on mobile: no system trash, so callers fall back. */
+    trashSystem: async (p: string) => {
+      const key = this.resolve(p);
+      if (key === undefined || !this.hasSystemTrash) return false;
+      this.systemTrash.set(key, this.files.get(key)!);
+      this.files.delete(key);
+      return true;
+    },
     read: async (p: string) => {
       const f = this.files.get(p);
       if (!f) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -383,6 +406,7 @@ export interface DeviceOptions {
   excludePatterns?: string;
   syncCommunityPlugins?: boolean;
   syncObsidianConfig?: boolean;
+  extraHiddenFolders?: string;
   remoteTrashRetention?: RemoteTrashRetention;
 }
 
@@ -395,6 +419,7 @@ export async function makeDevice(s3: FakeS3, vault: FakeVault, opts: DeviceOptio
       excludePatterns: opts.excludePatterns ?? '',
       syncCommunityPlugins: opts.syncCommunityPlugins,
       syncObsidianConfig: opts.syncObsidianConfig,
+      extraHiddenFolders: opts.extraHiddenFolders,
       remoteTrashRetention: opts.remoteTrashRetention,
     },
     app: { vault, fileManager: vault.fileManager },

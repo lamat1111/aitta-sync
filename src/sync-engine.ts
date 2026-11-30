@@ -18,7 +18,7 @@ import type { RemoteTrashRetention } from './settings';
 import { createQStorageClient, normalizeBucketPrefix, type QStorageCredentials } from './qstorage-client';
 import { FileTransferManager, type HeadResult, type UploadReceipt } from './file-transfer';
 import { SyncMetadataManager } from './sync-metadata';
-import { ExclusionEngine } from './exclusion';
+import { ExclusionEngine, isHiddenPath, parseHiddenFolders } from './exclusion';
 import {
   SyncAnalyzer, SyncAnalysisStopped, mtimesEqual, LEGACY_METADATA_KEY, MTIME_TOLERANCE_MS, TRASH_RECORD_TRUST_MS,
   type ContentCompareCache,
@@ -44,14 +44,15 @@ const MAX_UPLOAD_RETRIES = 3;
 const HOUR_MS = 60 * 60 * 1000;
 const UNVERIFIED_UPLOAD = 'QStorage could not confirm the new upload. The local file was kept for the next sync.';
 
-type ProgressCallback = (current: string, done: number, total: number) => void;
+type TransferOutcome = Pick<SyncResult, 'downloaded' | 'errors'>;
+type ProgressCallback = (current: string, done: number, total: number, result: TransferOutcome) => void;
 type ApplyPhase =
   | { stage: 'verify' | 'finish' }
   | { stage: 'retry'; count: number; attempt: number; maxAttempts: number };
 
 export type PreviewProgress =
   | { stage: 'recheck'; progress: AnalysisProgress }
-  | { stage: 'apply'; path: string; done: number; total: number }
+  | { stage: 'apply'; path: string; done: number; total: number; downloaded: number; failed: number }
   | ApplyPhase;
 
 type UploadMetadata = UploadReceipt & { localMtime: number; remoteMtime: number; size: number };
@@ -168,6 +169,7 @@ export class SyncEngine {
       userPatterns,
       syncCommunityPlugins: settings.syncCommunityPlugins,
       syncObsidianConfig: settings.syncObsidianConfig,
+      hiddenFolders: parseHiddenFolders(settings.extraHiddenFolders),
     };
     this.exclusionEngine = new ExclusionEngine(exclusionConfig, staging, pluginDir, this.plugin.app.vault.configDir);
     this.downloadWriter = new DownloadWriter(this.adapter, staging);
@@ -175,9 +177,12 @@ export class SyncEngine {
     this.metadataManager = new SyncMetadataManager(this.plugin, () => `${this.bucketName}/${this.prefix}`);
     const state = await this.metadataManager.initialize();
     let historyChanged = false;
+    // A baseline recorded before a path left the sync scope is stale once it
+    // comes back: both copies may have changed meanwhile without Aitta seeing it.
     for (const [path, history] of Object.entries(state.files)) {
       const group = this.exclusionEngine.configSyncGroup(path);
-      if (group && exclusionConfig[group] === false && !history.configSyncPaused) {
+      const paused = (group && exclusionConfig[group] === false) || this.exclusionEngine.isHiddenOutOfScope(path);
+      if (paused && !history.configSyncPaused) {
         history.configSyncPaused = true;
         historyChanged = true;
       }
@@ -460,11 +465,18 @@ export class SyncEngine {
       const conflictCount = stillConflicting.length;
       const total = conflictCount + plan.uploads.length + plan.downloads.length
         + plan.deletions.length + plan.localDeletions.length;
-      const reportFile = (path: string, done: number) => onProgress?.({ stage: 'apply', path, done, total });
       const conflictResult = resolutions?.length
-        ? await this.executeConflictResolutionsUnlocked(stillConflicting, reportFile)
+        ? await this.executeConflictResolutionsUnlocked(stillConflicting, (path, done, _total, outcome) => {
+          onProgress?.({ stage: 'apply', path, done, total, downloaded: outcome.downloaded, failed: outcome.errors.length });
+        })
         : null;
-      const result = await this.executePlanUnlocked(plan, (path, done) => reportFile(path, conflictCount + done),
+      const result = await this.executePlanUnlocked(plan, (path, done, _total, outcome) => {
+        onProgress?.({
+          stage: 'apply', path, done: conflictCount + done, total,
+          downloaded: outcome.downloaded + (conflictResult?.downloaded ?? 0),
+          failed: outcome.errors.length + (conflictResult?.errors.length ?? 0),
+        });
+      },
         deletionPolicy, undefined, onProgress,
       );
       const changedConflicts = new Set(resolutions?.map(r => r.path));
@@ -496,7 +508,7 @@ export class SyncEngine {
    * Copy all objects from oldPrefix to this engine's prefix (ADVN-06).
    * Does not delete the old copies. Per-file failures are collected, not fatal.
    */
-  migratePrefix(oldPrefix: string, onProgress?: ProgressCallback): Promise<MigrationResult> {
+  migratePrefix(oldPrefix: string, onProgress?: (path: string, done: number, total: number) => void): Promise<MigrationResult> {
     return this.runExclusive(async () => {
       const transferManager = this.requireTransfer();
       const from = normalizeBucketPrefix(oldPrefix);
@@ -730,17 +742,29 @@ export class SyncEngine {
     return written;
   }
 
-  /** Delegate the destination to Obsidian and require a tracked vault entry. */
+  /**
+   * Delegate the destination to Obsidian and require a tracked vault entry.
+   * Hidden files have no vault entry by design, so they go through the adapter
+   * with the same Deleted files setting.
+   */
   private async trashLocal(path: string, deletionPolicy?: PreviewDeletionPolicy): Promise<void> {
     const vault = this.plugin.app.vault;
-    const file = vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
-      throw new ChangedSinceAnalysis('path is no longer an indexed file; will re-check next sync');
-    }
     const { app } = this.plugin;
     const option = localTrashOption(app);
     if (deletionPolicy && option !== deletionPolicy.localTrashOption) {
       throw new ChangedSinceAnalysis('Obsidian’s Deleted files setting changed; review a fresh plan');
+    }
+    if (isHiddenPath(path)) {
+      const stat = await this.adapter.stat(path);
+      if (stat?.type !== 'file') throw new ChangedSinceAnalysis('file is no longer on this device; will re-check next sync');
+      if (option === 'none') await this.adapter.remove(path);
+      else if (option === 'local' || !(await this.adapter.trashSystem(path))) await this.adapter.trashLocal(path);
+      if (await this.adapter.exists(path)) throw new Error('Obsidian did not remove the file');
+      return;
+    }
+    const file = vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      throw new ChangedSinceAnalysis('path is no longer an indexed file; will re-check next sync');
     }
     if (typeof app.fileManager.trashFile === 'function') {
       await app.fileManager.trashFile(file);
@@ -803,6 +827,7 @@ export class SyncEngine {
       skipped: [],
       errors: [],
       unreadable: [...plan.unreadable],
+      unreadableReasons: { ...plan.unreadableReasons },
       duplicateNames: [...plan.duplicateNames],
     };
 
@@ -812,7 +837,7 @@ export class SyncEngine {
 
     const guarded = (action: SyncAction, run: () => Promise<void>) => async () => {
       if (stopped()) return;
-      onProgress?.(action.path, done, total);
+      onProgress?.(action.path, done, total, result);
       try {
         await run();
       } catch (error: any) {
@@ -825,7 +850,7 @@ export class SyncEngine {
         }
       }
       done++;
-      onProgress?.(action.path, done, total);
+      onProgress?.(action.path, done, total, result);
     };
 
     const recordUpload = (action: SyncAction, { localMtime, remoteMtime, size }: UploadMetadata) => {
@@ -1088,7 +1113,7 @@ export class SyncEngine {
       if (this.stopping) break;
       const path = resolution.path;
       const localPath = localPathOf(resolution), remotePath = remotePathOf(resolution);
-      onProgress?.(path, done, total);
+      onProgress?.(path, done, total, result);
       try {
         let choice = resolution.choice;
         const keepNewer = choice === 'keep_newer';
@@ -1175,7 +1200,7 @@ export class SyncEngine {
         }
       }
       done++;
-      onProgress?.(path, done, total);
+      onProgress?.(path, done, total, result);
     }
 
     const state = metadataManager.getState();

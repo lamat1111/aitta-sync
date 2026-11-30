@@ -110,6 +110,17 @@ export const TRASH_RECORD_TRUST_MS = 20 * 24 * 60 * 60 * 1000;
 /** Why a file this device synced is no longer in QStorage. */
 type Disappearance = 'deleted' | 'lost' | 'unknown' | 'untrusted';
 
+/**
+ * A folder read from disk whose contents are unknown. `missing`: the whole
+ * synced hidden folder is absent, which protects only files with sync history
+ * (new remote files may still download into it).
+ */
+interface UnlistedFolder {
+  folder: string;
+  reason: string;
+  missing?: boolean;
+}
+
 export class SyncAnalyzer {
   constructor(
     private vault: Vault,
@@ -141,7 +152,9 @@ export class SyncAnalyzer {
   ): Promise<SyncPlan> {
     this.checkRunning();
     onProgress?.({ stage: 'local' });
-    const { files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders } = await this.gatherLocalFiles();
+    const {
+      files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders, unlistedFolders,
+    } = await this.gatherLocalFiles();
     this.checkRunning();
     onProgress?.({ stage: 'remote' });
     const { files: remoteFiles, duplicates: remoteDuplicates, trash } = await this.gatherRemoteFiles();
@@ -153,9 +166,18 @@ export class SyncAnalyzer {
       ...localFiles.keys(),
       ...remoteFiles.keys(),
       ...Object.keys(syncState.files).filter(p => !this.exclusionEngine.isExcluded(p)),
-      ...localUnreadable,
+      ...localUnreadable.keys(),
       ...duplicateNames,
     ]);
+    // A folder that could not be listed hides what is in it: its files are
+    // unknown, never missing. A synced hidden folder missing as a whole is
+    // more likely renamed or unreadable than emptied on purpose, so its
+    // tracked files are not turned into deletions either.
+    for (const path of allPaths) {
+      if (localFiles.has(path)) continue;
+      const unlisted = unlistedFolders.find(f => path.startsWith(`${f.folder}/`));
+      if (unlisted && (!unlisted.missing || syncState.files[path])) localUnreadable.set(path, unlisted.reason);
+    }
 
     // Keep the full name inventory for alias detection. Only fetch object metadata
     // for reviewed paths or entries whose inexpensive inventory evidence changed.
@@ -200,6 +222,7 @@ export class SyncAnalyzer {
       unchanged: [],
       staleMetadata: [],
       unreadable: [],
+      unreadableReasons: {},
       duplicateNames: [],
       excludedCount: 0,
       localFileCount: localFiles.size,
@@ -207,6 +230,10 @@ export class SyncAnalyzer {
       trackedFileCount: Object.entries(syncState.files)
         .filter(([path, history]) => !history.configSyncPaused && !this.exclusionEngine.isExcluded(path)).length,
       massDeletion: false,
+    };
+    const leaveAlone = (path: string, reason: string) => {
+      plan.unreadable.push(path);
+      plan.unreadableReasons[path] = reason;
     };
 
     for (const path of allPaths) {
@@ -216,12 +243,13 @@ export class SyncAnalyzer {
       if (duplicateNames.has(path)) {
         logger.warn(`"${path}" exists twice with different Unicode forms of the same name; skipped. Rename one of them.`);
         plan.duplicateNames.push(path);
-        plan.unreadable.push(path);
+        leaveAlone(path, 'this name exists twice in different Unicode forms; rename one of them');
         continue;
       }
       // A file that could not be stat'ed is not "missing": never turn it into a deletion.
-      if (localUnreadable.has(path)) {
-        plan.unreadable.push(path);
+      const localProblem = localUnreadable.get(path);
+      if (localProblem !== undefined) {
+        leaveAlone(path, localProblem);
         continue;
       }
 
@@ -240,12 +268,12 @@ export class SyncAnalyzer {
         const indexedPath = awaitingIndex.get(path) ?? folders.resolveNewFile(path);
         try {
           if (await this.vault.adapter.exists(indexedPath)) {
-            plan.unreadable.push(path);
+            leaveAlone(path, 'on this device, but Obsidian has not listed it yet; tried again next sync');
             continue;
           }
           awaitingIndex.delete(path);
         } catch {
-          plan.unreadable.push(path);
+          leaveAlone(path, 'could not read this file on this device; tried again next sync');
           continue;
         }
       }
@@ -260,7 +288,7 @@ export class SyncAnalyzer {
         const known = remoteMtimes.get(path);
         if (known === undefined && pathsNeedingRemoteMtime.has(path)) {
           // Could not read the remote mtime: never guess, leave the file alone.
-          plan.unreadable.push(path);
+          leaveAlone(path, 'QStorage did not answer when Aitta checked this file; tried again next sync');
           continue;
         }
         remoteMtime = known ?? remote.lastModified.getTime();
@@ -270,7 +298,7 @@ export class SyncAnalyzer {
       if (action.type === 'delete_local' && local && metadata && metadata.remoteDeletionSeenAt === undefined) {
         const cause = await this.remoteDisappearance(path, metadata, trash.get(path) ?? []);
         if (cause === 'unknown') {
-          plan.unreadable.push(path);
+          leaveAlone(path, 'missing from QStorage, and Aitta could not check its trash copy; tried again next sync');
           continue;
         }
         // Once a deletion, always a deletion: its record expires after 30
@@ -292,7 +320,7 @@ export class SyncAnalyzer {
       action.localPath = local ? local.path : folders.resolveNewFile(path);
       action.remotePath = remote ? remote.key : path;
       if (action.type === 'unchanged' && action.reason.startsWith('skipped:')) {
-        plan.unreadable.push(path);
+        leaveAlone(path, action.reason.slice('skipped:'.length).trim());
         continue;
       }
       // iOS: an iCloud file that is not downloaded is a hidden ".name.icloud"
@@ -301,7 +329,7 @@ export class SyncAnalyzer {
       if (!local && (action.type === 'delete_remote' || action.type === 'download')
         && await this.isCloudPlaceholder(action.localPath)) {
         logger.warn(`${path} is not downloaded from iCloud yet; left alone.`);
-        plan.unreadable.push(path);
+        leaveAlone(path, 'not downloaded from iCloud yet; open it in the Files app, then sync again');
         continue;
       }
       switch (action.type) {
@@ -346,23 +374,35 @@ export class SyncAnalyzer {
     }
   }
 
-  /** Local files keyed by canonical path. */
+  /**
+   * Local files keyed by canonical path, with the reason for each one that
+   * could not be read. Obsidian's index never lists hidden files, so the config
+   * folder and the extra hidden folders are listed straight from disk.
+   */
   private async gatherLocalFiles(): Promise<{
     files: Map<string, LocalFileInfo>;
-    unreadable: Set<string>;
+    unreadable: Map<string, string>;
     duplicates: Set<string>;
     folders: FolderNames;
+    unlistedFolders: UnlistedFolder[];
   }> {
     const files = new Map<string, LocalFileInfo>();
-    const unreadable = new Set<string>();
+    const unreadable = new Map<string, string>();
     const seen = new Set<string>();
     const duplicates = new Set<string>();
     const folders = new FolderNames();
-    for (const file of this.vault.getFiles()) {
+    // Exact on-disk names; a Set because a non-hidden config folder is both indexed and walked.
+    const paths = new Set(this.vault.getFiles().map(file => file.path));
+    const unlistedFolders: UnlistedFolder[] = [];
+    for (const root of this.exclusionEngine.diskRoots()) {
       this.checkRunning();
-      if (this.exclusionEngine.isExcluded(file.path)) continue;
-      folders.addFile(file.path);
-      const canonical = canonicalPath(file.path);
+      await this.listFromDisk(root, paths, unlistedFolders);
+    }
+    for (const path of paths) {
+      this.checkRunning();
+      if (this.exclusionEngine.isExcluded(path)) continue;
+      folders.addFile(path);
+      const canonical = canonicalPath(path);
       if (seen.has(canonical)) {
         duplicates.add(canonical);
         continue;
@@ -370,21 +410,73 @@ export class SyncAnalyzer {
       seen.add(canonical);
       let stat = null;
       try {
-        stat = await this.vault.adapter.stat(file.path);
+        stat = await this.vault.adapter.stat(path);
       } catch (error) {
-        logger.warn(`Could not stat ${file.path}:`, error);
+        logger.warn(`Could not stat ${path}:`, error);
       }
-      if (!stat) {
-        unreadable.add(canonical);
+      if (!stat || stat.type !== 'file') {
+        unreadable.set(canonical, 'could not read this file on this device; tried again next sync');
         continue;
       }
-      files.set(canonical, { path: file.path, mtime: stat.mtime, size: stat.size });
+      files.set(canonical, { path, mtime: stat.mtime, size: stat.size });
     }
     for (const canonical of duplicates) {
       files.delete(canonical);
       unreadable.delete(canonical);
     }
-    return { files, unreadable, duplicates, folders };
+    return { files, unreadable, duplicates, folders, unlistedFolders };
+  }
+
+  /**
+   * Add every file under `root` on disk to `paths`. A folder that cannot be
+   * listed is recorded so its files count as unknown, never as deleted.
+   */
+  private async listFromDisk(root: string, paths: Set<string>, unlisted: UnlistedFolder[]): Promise<void> {
+    const adapter = this.vault.adapter;
+    const folder = canonicalPath(root);
+    const cannotList = (name: string) => `could not list the folder ${name} on this device; tried again next sync`;
+    // The setting is stored in NFC; on Android or Windows the folder can be
+    // spelled in NFD on disk.
+    let onDisk: string | undefined;
+    try {
+      for (const name of new Set([root, folder, root.normalize('NFD')])) {
+        if (await adapter.exists(name)) {
+          onDisk = name;
+          break;
+        }
+      }
+    } catch (error) {
+      logger.warn(`Could not check ${root}:`, error);
+      unlisted.push({ folder, reason: cannotList(root) });
+      return;
+    }
+    if (onDisk === undefined) {
+      unlisted.push({
+        folder, missing: true,
+        reason: `the folder ${root} is not on this device, so Aitta does not treat its files as deleted. `
+          + (folder === canonicalPath(this.vault.configDir)
+            ? 'Reopen the vault in Obsidian, then sync again'
+            : 'Restore the folder, or remove it from Also sync these hidden folders'),
+      });
+      return;
+    }
+    const queue = [onDisk];
+    while (queue.length) {
+      this.checkRunning();
+      const current = queue.pop()!;
+      let listing;
+      try {
+        listing = await adapter.list(current);
+      } catch (error) {
+        logger.warn(`Could not list ${current}:`, error);
+        unlisted.push({ folder: canonicalPath(current), reason: cannotList(current) });
+        continue;
+      }
+      for (const file of listing.files) paths.add(file);
+      for (const child of listing.folders) {
+        if (!this.exclusionEngine.skipsFolder(child)) queue.push(child);
+      }
+    }
   }
 
   /** For each path, whether local and remote bytes are identical (absent = could not compare). */

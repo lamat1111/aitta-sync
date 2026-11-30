@@ -102,6 +102,7 @@ export interface SyncPlan {
   unchanged: SyncAction[];
   staleMetadata: string[];        // Paths gone on both sides; metadata to drop
   unreadable: string[];           // Could not stat locally or HEAD remotely; left alone this sync
+  unreadableReasons: Record<string, string>; // Why each unreadable path was left alone, for the user
   duplicateNames: string[];       // Subset of unreadable: same name twice in different Unicode forms
   excludedCount: number;
   localFileCount: number;
@@ -118,6 +119,7 @@ export interface ExclusionConfig {
   userPatterns: string[];  // From settings (one per line)
   syncCommunityPlugins?: boolean;
   syncObsidianConfig?: boolean;
+  hiddenFolders?: string[];  // Extra hidden folders this device syncs (canonical, vault-relative)
 }
 
 export type ConfigSyncGroup = 'syncCommunityPlugins' | 'syncObsidianConfig';
@@ -156,5 +158,6 @@ export interface SyncResult {
   skipped: Array<{ path: string; reason: string }>; // Changed since analysis; left for next sync
   errors: Array<{ path: string; error: string }>;
   unreadable: string[];     // Could not be checked this time; left untouched
+  unreadableReasons?: Record<string, string>; // Why, per unreadable path
   duplicateNames: string[]; // Unreadable because of equivalent Unicode paths
 }

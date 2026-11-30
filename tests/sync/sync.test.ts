@@ -134,14 +134,14 @@ test('deleting many files locally pauses auto-sync instead of deleting them remo
   assert.equal([...s3.objects.keys()].filter(k => k.endsWith('.md')).length, 20);
 });
 
-test('auto-sync keeps the local copy when one tracked object disappears from QStorage', async () => {
+test('auto-sync keeps the local copy when another device deletes a tracked file', async () => {
   const s3 = new FakeS3();
   const vault = new FakeVault();
   vault.edit('missing.md', 'only remaining copy');
   vault.edit('other.md', 'still synced');
   const device = await makeDevice(s3, vault);
   await sync(device);
-  s3.objects.delete('vault/missing.md');
+  s3.deleteWithTrashCopy('vault/missing.md');
 
   const plan = await device.analyze();
   assert.equal(plan.massDeletion, false);
@@ -285,7 +285,7 @@ test('manual sync can keep missing local files and upload other reviewed changes
   vault.edit('missing.md', 'keep locally');
   const device = await makeDevice(s3, vault);
   await sync(device);
-  s3.objects.delete('vault/missing.md');
+  s3.deleteWithTrashCopy('vault/missing.md');
   vault.edit('new.md', 'upload');
   const preview = await device.analyze();
   assert.equal(preview.localDeletions.length, 1);
@@ -307,7 +307,7 @@ test('confirming a local removal applies only to the version in the preview', as
   await sync(device);
   const key = 'vault/note.md';
   const previous = s3.objects.get(key)!;
-  s3.objects.delete(key);
+  s3.deleteWithTrashCopy(key);
   const preview = await device.analyze();
   assert.equal(preview.localDeletions.length, 1);
 
@@ -315,7 +315,7 @@ test('confirming a local removal applies only to the version in the preview', as
   tick();
   vault.edit('note.md', 'new version');
   assert.equal((await sync(device)).result.uploaded, 1);
-  s3.objects.delete(key);
+  s3.deleteWithTrashCopy(key);
   assert.equal((await device.analyze()).localDeletions.length, 1);
 
   const { result } = await device.executePreviewed(preview, null);

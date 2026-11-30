@@ -31,13 +31,23 @@ export function isRecoverablePath(path: string): boolean {
     !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part));
 }
 
-export function parseTrashCopy(key: string, lastModified?: Date, etag?: string): TrashCopy | undefined {
+/**
+ * The path a trash object was deleted from, for any path including hidden
+ * ones (`.obsidian/...`) that the restore command cannot open.
+ */
+export function trashOriginalPath(key: string): string | undefined {
   if (!key.startsWith(TRASH_PATH)) return;
   const relative = key.slice(TRASH_PATH.length);
   // New copies have a timestamp and a 16-byte hex nonce as their first folder.
   const version = /^(\d{13}-[a-f0-9]{32})\//.exec(relative);
   const originalPath = version ? relative.slice(version[0].length) : relative;
-  if (!isRecoverablePath(originalPath)) return;
+  return originalPath || undefined;
+}
+
+export function parseTrashCopy(key: string, lastModified?: Date, etag?: string): TrashCopy | undefined {
+  const originalPath = trashOriginalPath(key);
+  if (originalPath === undefined || !isRecoverablePath(originalPath)) return;
+  const version = /^(\d{13}-[a-f0-9]{32})\//.exec(key.slice(TRASH_PATH.length));
   return {
     key,
     originalPath,

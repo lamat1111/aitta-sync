@@ -32,7 +32,9 @@ try {
     alias: { obsidian: join(here, 'obsidian-stub.cjs') },
   });
   const outfiles = entries.map(e => join(outDir, e.replace(/\.ts$/, '.cjs')));
-  const run = spawnSync(process.execPath, ['--test', '--test-timeout=60000', '--test-force-exit', ...outfiles], { stdio: 'inherit' });
+  // Live runs talk to real QStorage, whose retries make them much slower.
+  const timeout = entries.includes('live.test.ts') ? 20 * 60_000 : 60_000;
+  const run = spawnSync(process.execPath, ['--test', `--test-timeout=${timeout}`, '--test-force-exit', ...outfiles], { stdio: 'inherit' });
   process.exitCode = run.status ?? 1;
 } finally {
   rmSync(outDir, { recursive: true, force: true });

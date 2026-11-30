@@ -32,9 +32,10 @@ loadEnv(process.env.QSTORAGE_ENV_FILE || '.env');
 const obsidianStub: any = require('obsidian');
 let requestUrlCalls = 0;
 const putContentTypes: Array<string | undefined> = [];
+const putUrls: string[] = [];
 obsidianStub.transport = async (p: any) => {
   requestUrlCalls++;
-  if (p.method === 'PUT') putContentTypes.push(p.contentType);
+  if (p.method === 'PUT') { putContentTypes.push(p.contentType); putUrls.push(p.url); }
   const res = await fetch(p.url, { method: p.method || 'GET', headers: p.headers, body: p.body });
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => { headers[k] = v; });
@@ -66,10 +67,19 @@ async function listKeys(p: string): Promise<string[]> {
 
 after(async () => {
   if (!bucket) return;
-  const keys = await listKeys(`${runId}/`);
-  for (const Key of keys) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key }));
-  const left = await listKeys(`${runId}/`);
-  console.log(`cleanup: deleted ${keys.length} test objects, ${left.length} left`);
+  // QStorage sometimes needs several DeleteObject rounds before an object
+  // leaves the listing (measured 2026-11-30).
+  let requests = 0, left: string[] = [];
+  for (let round = 1; round <= 6; round++) {
+    const keys = await listKeys(`${runId}/`);
+    if (!keys.length) break;
+    for (const Key of keys) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key })).catch(() => undefined);
+    requests += keys.length;
+    await new Promise(r => setTimeout(r, 2000));
+    left = await listKeys(`${runId}/`);
+    if (!left.length) break;
+  }
+  console.log(`cleanup: ${requests} delete requests, ${left.length} test objects left`);
   client.destroy();
 });
 
@@ -241,4 +251,110 @@ test('live: an overwrite changes the listing fingerprint', async (t) => {
 
   assert.notDeepEqual(otherBytes, sameBytesLater, 'different bytes must change the listing fingerprint');
   assert.notEqual(otherBytes.etag, sameBytesLater.etag, 'different bytes must change the ETag');
+});
+
+// QStorage acknowledged overwrites it then dropped, or turned into a missing
+// object (measured 2026-11-30). Aitta retries those and re-uploads files that
+// vanish without a trash copy. Whatever QStorage does, no file may end up wrong.
+test('live: dropped overwrites are retried and a lost file is put back', { timeout: 15 * 60_000 }, async (t) => {
+  if (!bucket || !process.env.QSTORAGE_ACCESS_KEY_ID) {
+    t.skip('no credentials or bucket configured in .env');
+    return;
+  }
+  const p = `${runId}/lost/`;
+  const va = new FakeVault(), vb = new FakeVault();
+  const A = await makeDevice(client as any, va, { bucket, prefix: p });
+  const B = await makeDevice(client as any, vb, { bucket, prefix: p });
+  const run = async (e: typeof A) => { const plan = await e.analyze(); const result = await e.executePlan(plan); await step(); return { plan, result }; };
+  const settle = async (e: typeof A, pick: (plan: Awaited<ReturnType<typeof A.analyze>>) => unknown[]) => {
+    for (let round = 0; round < 3 && pick(await e.analyze()).length; round++) await run(e);
+    return pick(await e.analyze()).length;
+  };
+  const N = 40;
+  const names = Array.from({ length: N }, (_, i) => `n${i}.md`);
+  const putsUnder = () => putUrls.filter(url => decodeURIComponent(url).includes(`/${p}`)).length;
+  clock.now = Date.now();
+
+  for (const [i, name] of names.entries()) va.edit(name, `v1 ${i} ${'x'.repeat(300)}`);
+  assert.equal(await settle(A, plan => plan.uploads), 0, 'first upload settled');
+  assert.equal(await settle(B, plan => plan.downloads), 0, 'second device caught up');
+  assert.deepEqual(vb.notePaths(), names.slice().sort());
+
+  await step();
+  for (const [i, name] of names.entries()) va.edit(name, `v2 ${i} ${'y'.repeat(300)}`);
+  const before = putsUnder();
+  const { result } = await run(A);
+  const putCount = putsUnder() - before;
+  console.log(`live overwrites: ${N} edited, ${result.uploaded} confirmed, ${putCount - N} retried PUTs, `
+    + `${result.errors.length} still unconfirmed, ${result.skipped.length} skipped`);
+  assert.equal(result.uploaded + result.errors.length + result.skipped.length, N);
+
+  // Every file is either confirmed in QStorage or still queued for upload.
+  const pending = new Set((await A.analyze()).uploads.map(action => action.path));
+  for (const [i, name] of names.entries()) {
+    assert.equal(va.text(name), `v2 ${i} ${'y'.repeat(300)}`, `${name} unchanged locally`);
+    if (pending.has(name)) continue;
+    const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: `${p}${name}` }));
+    assert.equal(head.Metadata?.mtime, String(va.files.get(name)!.mtime), `${name} confirmed with the new version`);
+  }
+  assert.equal(await settle(A, plan => plan.uploads), 0, 'overwrites settled');
+  assert.equal(await settle(B, plan => plan.downloads), 0, 'second device caught up again');
+
+  // QStorage loses one object (no trash copy): B puts it back as it was.
+  const lostKey = `${p}n0.md`;
+  const mtime = (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: lostKey }))).Metadata?.mtime;
+  for (let round = 0; round < 6 && (await listKeys(lostKey)).length; round++) {
+    await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: lostKey }));
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  assert.deepEqual(await listKeys(lostKey), [], 'object removed for the test');
+  clock.now = Date.now();
+  const plan = await B.analyze();
+  assert.equal(plan.localDeletions.length, 0);
+  assert.deepEqual(plan.uploads.map(action => [action.path, /lost by QStorage/.test(action.reason)]), [['n0.md', true]]);
+  await B.executePlan(plan);
+  await step();
+  assert.equal(await settle(B, next => next.uploads), 0, 'lost file put back');
+  const back = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: lostKey }));
+  assert.equal(back.Metadata?.mtime, mtime, 'put back with its original timestamp');
+  assert.equal(vb.text('n0.md'), va.text('n0.md'));
+  const aPlan = await A.analyze();
+  assert.equal(aPlan.downloads.length + aPlan.conflicts.length + aPlan.localDeletions.length, 0, 'the other device sees no change');
+});
+
+// A device that keeps no trash copies writes an empty deletion record instead,
+// so the other devices do not mistake its deletions for files QStorage lost.
+test('live: a deletion without retention leaves an empty record other devices respect', { timeout: 5 * 60_000 }, async (t) => {
+  if (!bucket || !process.env.QSTORAGE_ACCESS_KEY_ID) {
+    t.skip('no credentials or bucket configured in .env');
+    return;
+  }
+  const p = `${runId}/record/`;
+  const va = new FakeVault(), vb = new FakeVault();
+  const A = await makeDevice(client as any, va, { bucket, prefix: p, remoteTrashRetention: 'none' });
+  const B = await makeDevice(client as any, vb, { bucket, prefix: p });
+  const run = async (e: typeof A) => { const plan = await e.analyze(); const result = await e.executePlan(plan); await step(); return { plan, result }; };
+  clock.now = Date.now();
+  va.edit('gone.md', 'delete me');
+  va.edit('stays.md', 'keep me');
+  for (let round = 0; round < 3 && (await A.analyze()).uploads.length; round++) await run(A);
+  for (let round = 0; round < 3 && (await B.analyze()).downloads.length; round++) await run(B);
+  assert.equal(vb.text('gone.md'), 'delete me');
+
+  va.remove('gone.md');
+  await step();
+  let deleted = 0;
+  for (let round = 0; round < 3 && !deleted; round++) deleted = (await run(A)).result.deleted;
+  assert.equal(deleted, 1);
+  const records = (await listKeys(`${p}.trash/`)).filter(key => key.endsWith('/gone.md'));
+  assert.equal(records.length, 1, 'one deletion record');
+  const record = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: records[0] }));
+  assert.equal(record.ContentLength, 0, 'the record keeps no content');
+  assert.equal(record.Metadata?.mtime, String(vb.files.get('gone.md')!.mtime));
+
+  for (let round = 0; round < 6 && (await listKeys(`${p}gone.md`)).length; round++) await new Promise(r => setTimeout(r, 2000));
+  const plan = await B.analyze();
+  assert.equal(plan.uploads.length, 0, 'not re-uploaded as lost');
+  assert.match(plan.localDeletions[0]?.reason ?? '', /deleted on another device/);
+  assert.deepEqual(await B.listTrashCopies(), [], 'records are not offered for restore');
 });

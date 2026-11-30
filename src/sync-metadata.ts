@@ -112,7 +112,21 @@ export class SyncMetadataManager {
       size: 0,
     };
     // A recorded listing fingerprint describes the previous remote version.
-    state.files[path] = { ...existing, pendingRestoreMtime: undefined, remoteListing: undefined, ...metadata, path };
+    state.files[path] = {
+      ...existing, pendingRestoreMtime: undefined, remoteListing: undefined, remoteDeletionSeenAt: undefined, ...metadata, path,
+    };
+  }
+
+  /**
+   * Remember that the file went missing remotely as a deletion (at), or forget
+   * it once the file is back (undefined). Returns whether the record changed.
+   */
+  markRemoteDeletionSeen(rawPath: string, at: number | undefined): boolean {
+    const record = this.getState().files[canonicalPath(rawPath)];
+    if (!record || (record.remoteDeletionSeenAt === undefined) === (at === undefined)) return false;
+    if (at === undefined) delete record.remoteDeletionSeenAt;
+    else record.remoteDeletionSeenAt = at;
+    return true;
   }
 
   /**

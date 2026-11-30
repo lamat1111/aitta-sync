@@ -30,7 +30,7 @@ export class FakeS3 {
   copyDown = false;
   /** Make every PutObject / UploadPart fail. */
   putDown = false;
-  /** Acknowledge a PutObject without storing it. */
+  /** Acknowledge a PutObject (with its ETag) without storing it. */
   dropPut?: (key: string) => boolean;
   /** Every command name sent, in order. */
   log: string[] = [];
@@ -45,6 +45,19 @@ export class FakeS3 {
   /** Put an object the way another tool would: no x-amz-meta-mtime. */
   putForeign(key: string, text: string) {
     this.objects.set(key, { body: new TextEncoder().encode(text), meta: {}, lastModified: new Date(clock.now) });
+  }
+
+  /**
+   * Delete an object the way Aitta on another device does: copy it to
+   * `<prefix>.trash/<deletion id>/<path>` first. A bare `objects.delete`
+   * simulates QStorage losing the object instead.
+   */
+  deleteWithTrashCopy(key: string, prefix = 'vault/') {
+    const o = this.objects.get(key);
+    if (!o || !key.startsWith(prefix)) throw new Error('FakeS3: nothing to delete at ' + key);
+    const id = `${clock.now}-${'0'.repeat(31)}${this.objects.size % 10}`;
+    this.objects.set(`${prefix}.trash/${id}/${key.slice(prefix.length)}`, { ...o, body: o.body.slice(), lastModified: new Date(clock.now) });
+    this.objects.delete(key);
   }
 
   trashCopies(prefix: string, path: string): string[] {
@@ -69,8 +82,9 @@ export class FakeS3 {
     switch (name) {
       case 'PutObjectCommand': {
         if (this.putDown) throw Object.assign(new Error('InternalError'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } });
-        if (this.dropPut?.(i.Key)) return {};
         const body = typeof i.Body === 'string' ? new TextEncoder().encode(i.Body) : new Uint8Array(i.Body);
+        // Like QStorage: a dropped PUT is still acknowledged with the body's ETag.
+        if (this.dropPut?.(i.Key)) return { ETag: Buffer.from(body).toString('base64') };
         this.objects.set(i.Key, { body, meta: { ...(i.Metadata || {}) }, lastModified: new Date(clock.now) });
         return { ETag: Buffer.from(body).toString('base64') };
       }

@@ -15,6 +15,9 @@ import {
 } from '@aws-sdk/client-s3';
 import { logger } from './logger';
 
+/** Metadata key marking an empty trash object as a deletion record, not an empty file. */
+const DELETION_RECORD = 'deletion-record';
+
 const MULTIPART_THRESHOLD_BYTES = 50 * 1024 * 1024; // 50MB
 const PART_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const DEFAULT_CONCURRENCY_LIMIT = 3;
@@ -53,7 +56,8 @@ interface DownloadResult {
   etag?: string;
 }
 
-interface HeadResult {
+export interface HeadResult {
+  deletionRecord?: boolean;
   remoteMtime: number;
   lastModified?: Date;
   size: number;
@@ -346,8 +350,35 @@ export class FileTransferManager {
     if (await recheck()) await this.deleteRemote(vaultPath);
   }
 
-  /** Permanently remove expired copies using exact keys inside this vault's trash. */
-  async pruneRemoteTrash(cutoff: number, shouldPrune: () => boolean): Promise<void> {
+  /**
+   * Delete a file remotely without keeping a copy, but leave an empty record
+   * at the trash key a copy would have, carrying the deleted version's mtime.
+   * Other devices then see a deletion, not a file QStorage lost.
+   */
+  async recordDeletion(vaultPath: string, recheck: () => Promise<boolean>): Promise<void> {
+    const deleted = await this.headFile(vaultPath);
+    if (!deleted) return;
+    const recordPath = `.trash/${Date.now()}-${randomObjectId()}/${vaultPath}`;
+    const mtime = String(deleted.remoteMtime);
+    await this.getClient().send(new PutObjectCommand({
+      Bucket: this.bucketName,
+      Key: this.getS3Key(recordPath),
+      Body: new Uint8Array(0),
+      Metadata: { mtime, [DELETION_RECORD]: '1' },
+    }));
+    // QStorage can acknowledge a PUT it never stores.
+    const record = await this.headFile(recordPath);
+    if (record?.size !== 0 || String(record.remoteMtime) !== mtime) {
+      throw new Error('QStorage could not confirm the deletion record. The original was kept.');
+    }
+    if (await recheck()) await this.deleteRemote(vaultPath);
+  }
+
+  /**
+   * Permanently remove expired copies using exact keys inside this vault's
+   * trash. With recordsOnly, only deletion records (never an empty file's copy).
+   */
+  async pruneRemoteTrash(cutoff: number, shouldPrune: () => boolean, recordsOnly = false): Promise<void> {
     const prefix = this.getS3Key('.trash/');
     const client = this.getClient();
     const isExpired = (date: Date | undefined) => date !== undefined && date.getTime() < cutoff;
@@ -356,12 +387,13 @@ export class FileTransferManager {
     for (const object of await this.listRemoteFilesRaw(prefix)) {
       if (!shouldPrune()) return;
       const Key = object.key;
-      if (!Key.startsWith(prefix) || !isExpired(object.lastModified)) continue;
+      if (!Key.startsWith(prefix) || !isExpired(object.lastModified) || (recordsOnly && object.size !== 0)) continue;
       try {
         // Another device may have replaced this trash copy since the listing.
         const current = await client.send(new HeadObjectCommand({ Bucket: this.bucketName, Key }));
         if (!shouldPrune()) return;
-        if (isExpired(current.LastModified)) {
+        const isRecord = current.ContentLength === 0 && current.Metadata?.[DELETION_RECORD] === '1';
+        if (isExpired(current.LastModified) && (!recordsOnly || isRecord)) {
           await client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key }));
         }
       } catch (error) {
@@ -383,6 +415,7 @@ export class FileTransferManager {
       size: response.ContentLength || 0,
       etag: response.ETag || '',
       uploadId: response.Metadata?.['upload-id'],
+      deletionRecord: response.Metadata?.['deletion-record'] === '1',
     };
   }
 

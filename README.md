@@ -36,7 +36,20 @@ Current prices and a cost calculator are on the [QConsole page](https://quilibri
 
 Requires Obsidian 1.11.5 or later on each device.
 
-Get `main.js`, `manifest.json`, and `styles.css` from the beta build shared with you, or [build them from source](#build-from-source) on a computer. Install the three files on each device you want to test. They go directly in your test vault's `.obsidian/plugins/aitta-sync/` folder. Create any missing folders.
+### Install with BRAT (recommended)
+
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs Aitta from GitHub and can update it when new releases are available. It works on Windows, macOS, Linux, Android, iPhone, and iPad. Repeat these steps on each device and vault where you want to use Aitta.
+
+1. In Obsidian, open **Settings > Community plugins**, turn off Restricted mode if prompted, and browse for **BRAT**. Install and enable it.
+2. Open the command palette and run **BRAT: Add a beta plugin for testing**.
+3. Enter `https://github.com/lamat1111/aitta-sync` and add the plugin.
+4. In **Settings > Community plugins**, enable **Aitta Sync**.
+
+To get future releases, use BRAT's update command or enable automatic updates in BRAT's settings.
+
+### Install manually
+
+Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/lamat1111/aitta-sync/releases/latest), or [build them from source](#build-from-source) on a computer. Install the three files on each device you want to test. They go directly in your test vault's `.obsidian/plugins/aitta-sync/` folder. Create any missing folders. To update manually, replace the files with those from a newer release and restart Obsidian.
 
 | Platform | Where to copy the files |
 | --- | --- |
@@ -102,4 +115,4 @@ An *aitta* is a traditional Finnish farm storehouse. A sturdy place to store you
 
 [AGPL-3.0](LICENSE).
 
-*Last updated: 2026-11-29*
+*Last updated: 2026-11-30*

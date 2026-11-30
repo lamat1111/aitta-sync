@@ -381,6 +381,8 @@ export interface DeviceOptions {
   prefix?: string;
   bucket?: string;
   excludePatterns?: string;
+  syncCommunityPlugins?: boolean;
+  syncObsidianConfig?: boolean;
   remoteTrashRetention?: RemoteTrashRetention;
 }
 
@@ -391,6 +393,8 @@ export async function makeDevice(s3: FakeS3, vault: FakeVault, opts: DeviceOptio
       bucketName: opts.bucket ?? 'bucket',
       bucketPrefix: opts.prefix ?? 'vault/',
       excludePatterns: opts.excludePatterns ?? '',
+      syncCommunityPlugins: opts.syncCommunityPlugins,
+      syncObsidianConfig: opts.syncObsidianConfig,
       remoteTrashRetention: opts.remoteTrashRetention,
     },
     app: { vault, fileManager: vault.fileManager },

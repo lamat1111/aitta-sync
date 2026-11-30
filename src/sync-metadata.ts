@@ -113,7 +113,8 @@ export class SyncMetadataManager {
     };
     // A recorded listing fingerprint describes the previous remote version.
     state.files[path] = {
-      ...existing, pendingRestoreMtime: undefined, remoteListing: undefined, remoteDeletionSeenAt: undefined, ...metadata, path,
+      ...existing, pendingRestoreMtime: undefined, remoteListing: undefined, remoteDeletionSeenAt: undefined,
+      configSyncPaused: undefined, ...metadata, path,
     };
   }
 

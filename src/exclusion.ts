@@ -5,7 +5,7 @@
  * Supports glob patterns: *, **, ?, and literal strings.
  */
 
-import type { ExclusionConfig } from './sync-types';
+import type { ConfigSyncGroup, ExclusionConfig } from './sync-types';
 import { canonicalPath } from './path-names';
 
 /**
@@ -22,6 +22,7 @@ import { canonicalPath } from './path-names';
  */
 export class ExclusionEngine {
   private userPatterns: string[];
+  private configPrefix: string;
   private defaultPatterns: string[] = [
     '.obsidian/workspace.json',
     '.obsidian/workspace-mobile.json',
@@ -32,7 +33,8 @@ export class ExclusionEngine {
     '.obsidian/plugins/obsidian-qstorage-sync/sync-state.json',
   ];
 
-  constructor(config: ExclusionConfig, private downloadStaging?: string, pluginDir?: string, configDir = '.obsidian') {
+  constructor(private config: ExclusionConfig, private downloadStaging?: string, pluginDir?: string, configDir = '.obsidian') {
+    this.configPrefix = canonicalPath(configDir) + '/';
     const directories = new Set([
       '.obsidian/plugins/aitta-sync', '.obsidian/plugins/obsidian-qstorage-sync',
       `${configDir}/plugins/aitta-sync`, `${configDir}/plugins/obsidian-qstorage-sync`, pluginDir,
@@ -45,6 +47,15 @@ export class ExclusionEngine {
     this.userPatterns = config.userPatterns.map(canonicalPath);
   }
 
+  /** Identify the scope of a canonical vault path under the active config folder. */
+  configSyncGroup(path: string): ConfigSyncGroup | undefined {
+    if (!path.startsWith(this.configPrefix)) return undefined;
+    const relativePath = path.slice(this.configPrefix.length);
+    return relativePath.startsWith('plugins/') || relativePath === 'community-plugins.json'
+      ? 'syncCommunityPlugins'
+      : 'syncObsidianConfig';
+  }
+
   /**
    * Check if a file path matches any exclusion pattern
    *
@@ -54,6 +65,8 @@ export class ExclusionEngine {
   isExcluded(rawPath: string): boolean {
     const filePath = canonicalPath(rawPath);
     if (this.downloadStaging && filePath.startsWith(`${this.downloadStaging}/`)) return true;
+    const group = this.configSyncGroup(filePath);
+    if (group && this.config[group] === false) return true;
     // Check programmatic exclusions first (highest priority)
     for (const excluded of this.programmaticExclusions) {
       if (filePath === excluded) {

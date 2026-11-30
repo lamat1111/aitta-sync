@@ -164,11 +164,25 @@ export class SyncEngine {
     const pluginDir = this.plugin.manifest?.dir
       ?? `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest?.id ?? 'aitta-sync'}`;
     const staging = `${pluginDir}/${DOWNLOAD_STAGING_DIR}`;
-    this.exclusionEngine = new ExclusionEngine({ userPatterns }, staging, pluginDir, this.plugin.app.vault.configDir);
+    const exclusionConfig = {
+      userPatterns,
+      syncCommunityPlugins: settings.syncCommunityPlugins,
+      syncObsidianConfig: settings.syncObsidianConfig,
+    };
+    this.exclusionEngine = new ExclusionEngine(exclusionConfig, staging, pluginDir, this.plugin.app.vault.configDir);
     this.downloadWriter = new DownloadWriter(this.adapter, staging);
 
     this.metadataManager = new SyncMetadataManager(this.plugin, () => `${this.bucketName}/${this.prefix}`);
-    await this.metadataManager.initialize();
+    const state = await this.metadataManager.initialize();
+    let historyChanged = false;
+    for (const [path, history] of Object.entries(state.files)) {
+      const group = this.exclusionEngine.configSyncGroup(path);
+      if (group && exclusionConfig[group] === false && !history.configSyncPaused) {
+        history.configSyncPaused = true;
+        historyChanged = true;
+      }
+    }
+    if (historyChanged) await this.metadataManager.saveLocal(state);
   }
 
   /** The normalized prefix this engine syncs with. */

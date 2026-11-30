@@ -23,7 +23,7 @@ for (const [option, heading] of [
     vault.edit(path, 'note');
     const device = await makeDevice(s3, vault);
     await sync(device);
-    s3.objects.delete('vault/caf\u00e9.md');
+    s3.deleteWithTrashCopy('vault/caf\u00e9.md');
     vault.trashOption = option;
     assert.equal(localDeletionHeading({ vault } as any), heading);
     assert.equal((await sync(device)).result.trashedLocally, 1);
@@ -32,7 +32,7 @@ for (const [option, heading] of [
     assert.equal(vault.text('.trash/' + path), option === 'local' ? 'note' : undefined);
     assert.equal(vault.systemTrash.has(path), option === 'system');
     await sync(device);
-    assert.deepEqual([...s3.objects.keys()], []);
+    assert.deepEqual([...s3.objects.keys()].filter(key => !key.startsWith(TRASH)), []);
   });
 }
 
@@ -51,7 +51,7 @@ test('manual apply skips a device removal if Obsidian now deletes permanently', 
   const engine = await makeDevice(s3, vault);
   vault.edit('note.md', 'tracked note');
   await sync(engine);
-  s3.objects.delete('vault/note.md');
+  s3.deleteWithTrashCopy('vault/note.md');
   const preview = await engine.analyze();
   assert.equal(preview.localDeletions.length, 1);
   vault.trashOption = 'none';
@@ -71,7 +71,7 @@ test('a local edit during the final remote check prevents removal even within on
   vault.edit('note.md', 'original');
   const mtime = vault.files.get('note.md')!.mtime;
   await sync(engine);
-  s3.objects.delete('vault/note.md');
+  s3.deleteWithTrashCopy('vault/note.md');
   const preview = await engine.analyze();
   assert.equal(preview.localDeletions.length, 1);
   const send = s3.send.bind(s3);
@@ -138,7 +138,8 @@ for (const retention of ['none', 'forever', undefined] as const) {
     assert.equal(result.retainedRemotely, retention === 'none' ? 0 : 1);
     assert.equal(s3.text('vault/old.md'), undefined);
     const copies = s3.trashCopies('vault/', 'old.md');
-    assert.deepEqual(copies.map(key => s3.text(key)), retention === 'none' ? [] : ['note']);
+    // Without retention: no copy, only an empty deletion record.
+    assert.deepEqual(copies.map(key => s3.text(key)), retention === 'none' ? [''] : ['note']);
     assert.equal(s3.log.includes('CopyObjectCommand'), retention !== 'none');
     s3.putForeign(TRASH + 'previous.md', 'previously deleted');
     tick(31 * DAY);
@@ -317,7 +318,7 @@ test('a silent Obsidian trash failure is reported and is retried without re-uplo
   vault.edit('note.md', 'note');
   const device = await makeDevice(s3, vault);
   await sync(device);
-  s3.objects.delete('vault/note.md');
+  s3.deleteWithTrashCopy('vault/note.md');
   const trashFile = vault.fileManager.trashFile;
   vault.trashOption = 'system';
   vault.fileManager.trashFile = async () => {};
@@ -377,7 +378,7 @@ test('a folder that replaces a note after stat is never passed to permanent dele
   vault.edit(path, 'note');
   const device = await makeDevice(s3, vault);
   await sync(device);
-  s3.objects.delete('vault/' + path);
+  s3.deleteWithTrashCopy('vault/' + path);
   vault.trashOption = 'none';
   const plan = await device.analyze();
   const stat = vault.adapter.stat;
@@ -403,7 +404,7 @@ for (const option of ['system', 'local', 'none'] as const) {
     vault.edit(path, 'note');
     const device = await makeDevice(s3, vault);
     await sync(device);
-    s3.objects.delete('vault/' + path);
+    s3.deleteWithTrashCopy('vault/' + path);
     vault.trashOption = option;
     Reflect.deleteProperty(vault.fileManager, 'trashFile');
     const { result } = await sync(device);

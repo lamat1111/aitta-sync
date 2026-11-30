@@ -238,7 +238,7 @@ export class SyncPreviewModal extends Modal {
       const warning = containerEl.createDiv({ cls: 'aitta-mass-deletion' });
       warning.createEl('h3', { text: `${plural(plan.localDeletions.length, 'file')} missing from QStorage` });
       warning.createEl('p', {
-        text: 'These files are still on this device. Aitta can’t tell whether they were deleted or QStorage failed to save them. Aitta will keep the local copies unless you choose to remove them.',
+        text: 'These files are still on this device. Another device deleted them, or Aitta can’t tell a deletion from QStorage losing them (see each file below). Aitta will keep the local copies unless you choose to remove them.',
       });
       warning.createEl('p', { text: localRecovery(this.deletionPolicy.localTrashOption) });
       const label = warning.createEl('label');
@@ -360,7 +360,7 @@ export class SyncPreviewModal extends Modal {
           }, progress.path);
           break;
         case 'verify':
-          update('Verifying new uploads in QStorage…');
+          update('Verifying uploads in QStorage…');
           break;
         case 'retry':
           update(`Retrying ${plural(progress.count, 'upload')} in QStorage (attempt ${progress.attempt} of ${progress.maxAttempts})…`);

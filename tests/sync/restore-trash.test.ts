@@ -26,7 +26,7 @@ test('recovery lists only the exact trash prefix and keeps legacy and repeated d
     pages.push(token);
     return {
       Contents: (token ? [keys[1], legacy] : [keys[0], ...outside, ...invalid])
-        .map(Key => ({ Key, LastModified: s3.objects.get(Key)!.lastModified })),
+        .map(Key => ({ Key, Size: s3.objects.get(Key)!.body.byteLength, LastModified: s3.objects.get(Key)!.lastModified })),
       NextContinuationToken: token ? undefined : 'next',
     };
   };

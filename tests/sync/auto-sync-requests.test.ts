@@ -43,7 +43,7 @@ test('auto-sync detects remote edits and pauses for remote removals after warmin
   assert.equal(outcome.kind === 'synced' && outcome.result.downloaded, 1);
   assert.equal(vault.text('note-0.md'), 'changed!');
   assert.equal(storage.log.filter(cmd => cmd === 'HeadObjectCommand').length, 1);
-  storage.objects.delete('vault/note-1.md');
+  storage.deleteWithTrashCopy('vault/note-1.md');
   assert.equal((await engine.syncAuto()).kind, 'remote-missing');
   assert.equal(vault.text('note-1.md'), 'original');
 });

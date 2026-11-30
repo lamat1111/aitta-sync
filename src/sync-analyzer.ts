@@ -34,6 +34,7 @@ import type { FileMetadata, RemoteListing, SyncState, SyncPlan, SyncAction } fro
 import { withRetry } from './error-handler';
 import { logger } from './logger';
 import { canonicalPath, icloudPlaceholderPath, FolderNames } from './path-names';
+import { trashOriginalPath } from './restore-trash';
 
 // Tolerance for mtime comparison (filesystem rounding)
 export const MTIME_TOLERANCE_MS = 1000;
@@ -98,6 +99,17 @@ export type AnalysisProgress =
 
 export class SyncAnalysisStopped extends Error {}
 
+/**
+ * How long a missing trash copy still means "not deleted by Aitta". Trash
+ * cleanup removes copies and deletion records after 30 days; a device that
+ * last looked at the vault longer ago than this cannot tell a pruned record
+ * from no record. The margin absorbs a pruning device's clock running fast.
+ */
+export const TRASH_RECORD_TRUST_MS = 20 * 24 * 60 * 60 * 1000;
+
+/** Why a file this device synced is no longer in QStorage. */
+type Disappearance = 'deleted' | 'lost' | 'unknown' | 'untrusted';
+
 export class SyncAnalyzer {
   constructor(
     private vault: Vault,
@@ -106,11 +118,20 @@ export class SyncAnalyzer {
     private exclusionEngine: ExclusionEngine,
     private compareCache: ContentCompareCache = new Map(),
     private shouldStop: () => boolean = () => false,
+    /**
+     * Whether every Aitta deletion since this device last checked the vault
+     * left a trash copy, so a file missing without one was lost by QStorage.
+     */
+    private trustTrashRecords = false,
   ) {}
 
   readonly inventory = new Map<string, string>();
   /** Listing fingerprints confirmed by this analysis, keyed by canonical path. */
   readonly confirmedListings = new Map<string, RemoteListing>();
+  /** Tracked files found missing remotely that must not later count as lost (see FileMetadata). */
+  readonly deletionsSeen = new Set<string>();
+  /** Files marked in deletionsSeen that are back in QStorage: forget the mark. */
+  readonly deletionsUndone = new Set<string>();
 
   async analyze(
     awaitingIndex = new Map<string, string>(),
@@ -123,7 +144,7 @@ export class SyncAnalyzer {
     const { files: localFiles, unreadable: localUnreadable, duplicates: localDuplicates, folders } = await this.gatherLocalFiles();
     this.checkRunning();
     onProgress?.({ stage: 'remote' });
-    const { files: remoteFiles, duplicates: remoteDuplicates } = await this.gatherRemoteFiles();
+    const { files: remoteFiles, duplicates: remoteDuplicates, trash } = await this.gatherRemoteFiles();
     this.checkRunning();
     const syncState = this.metadataManager.getState();
     const duplicateNames = new Set([...localDuplicates, ...remoteDuplicates]);
@@ -206,6 +227,7 @@ export class SyncAnalyzer {
       const local = localFiles.get(path) ?? null;
       const remote = remoteFiles.get(path) ?? null;
       const metadata = syncState.files[path];
+      if (remote && metadata?.remoteDeletionSeenAt !== undefined) this.deletionsUndone.add(path);
 
       // Obsidian may still be indexing a file moved out of staging. Check the
       // filesystem before using absence from the index as evidence of deletion.
@@ -240,7 +262,29 @@ export class SyncAnalyzer {
         remoteMtime = known ?? remote.lastModified.getTime();
       }
 
-      const action = this.classifyFile(path, local, remote, remoteMtime, metadata, sameContent.get(path));
+      let action = this.classifyFile(path, local, remote, remoteMtime, metadata, sameContent.get(path));
+      if (action.type === 'delete_local' && local && metadata && metadata.remoteDeletionSeenAt === undefined) {
+        const cause = await this.remoteDisappearance(path, metadata, trash.get(path) ?? []);
+        if (cause === 'unknown') {
+          plan.unreadable.push(path);
+          continue;
+        }
+        // Once a deletion, always a deletion: its record expires after 30
+        // days, while the user may keep the local copy for longer.
+        if (cause === 'deleted' || cause === 'untrusted') this.deletionsSeen.add(path);
+        if (cause === 'deleted') {
+          action.reason = 'deleted on another device (a copy is in the QStorage trash)';
+        } else if (cause === 'lost') {
+          // QStorage dropped it: no Aitta device deleted it. This copy is the
+          // version last synced, so put it back as it was.
+          logger.warn(`${path} disappeared from QStorage without a deletion record; re-uploading this device's copy.`);
+          action = {
+            path, type: 'upload', localMtime: local.mtime, remoteMtime: null, size: local.size,
+            reason: 'lost by QStorage (missing, never deleted): re-uploading',
+            restoreRemoteMtime: metadata.remoteMtime,
+          };
+        }
+      }
       action.localPath = local ? local.path : folders.resolveNewFile(path);
       action.remotePath = remote ? remote.key : path;
       if (action.type === 'unchanged' && action.reason.startsWith('skipped:')) {
@@ -270,6 +314,14 @@ export class SyncAnalyzer {
     plan.excludedCount = this.exclusionEngine.getExcludedCount(allVaultFiles);
     plan.massDeletion = isMassDeletion(
       plan.deletions.length + plan.localDeletions.length,
+      plan.trackedFileCount,
+      plan.localFileCount,
+      plan.remoteFileCount
+    );
+    // Re-uploading lost files is safe, but many at once more likely means
+    // someone emptied the bucket or prefix on purpose.
+    plan.massLoss = isMassDeletion(
+      plan.uploads.filter(action => action.restoreRemoteMtime !== undefined).length,
       plan.trackedFileCount,
       plan.localFileCount,
       plan.remoteFileCount
@@ -368,13 +420,47 @@ export class SyncAnalyzer {
     return result;
   }
 
-  /** Remote objects keyed by canonical path. */
-  private async gatherRemoteFiles(): Promise<{ files: Map<string, RemoteFileInfo>; duplicates: Set<string> }> {
+  /**
+   * Tell a deletion by another Aitta device from a QStorage loss. Aitta copies
+   * a file to `.trash/` before deleting it remotely, so a deletion leaves a
+   * trash copy of the version this device synced, or of a later one.
+   */
+  private async remoteDisappearance(path: string, metadata: FileMetadata, trashKeys: string[]): Promise<Disappearance> {
+    if (!this.trustTrashRecords) return 'untrusted';
+    // Newest deletion first: new trash keys start with the deletion time.
+    for (const key of [...trashKeys].sort().reverse()) {
+      this.checkRunning();
+      let copy;
+      try {
+        copy = await withRetry(() => this.transferManager.headFile(key));
+      } catch (error) {
+        logger.warn(`Could not check the QStorage trash copy of ${path}:`, error);
+        return 'unknown';
+      }
+      // An older copy is from an earlier deletion of a file with this name.
+      if (copy && copy.remoteMtime >= metadata.remoteMtime - MTIME_TOLERANCE_MS) return 'deleted';
+    }
+    return 'lost';
+  }
+
+  /** Remote objects keyed by canonical path, and trash keys keyed by the canonical path they were deleted from. */
+  private async gatherRemoteFiles(): Promise<{
+    files: Map<string, RemoteFileInfo>;
+    duplicates: Set<string>;
+    trash: Map<string, string[]>;
+  }> {
     const remoteFiles = new Map<string, RemoteFileInfo>();
     const duplicates = new Set<string>();
+    const trash = new Map<string, string[]>();
     const files = await withRetry(() => this.transferManager.listRemoteFiles(undefined, this.shouldStop));
     for (const file of files) {
       const key = file.key;
+      const deletedFrom = trashOriginalPath(key);
+      if (deletedFrom !== undefined) {
+        const original = canonicalPath(deletedFrom);
+        trash.set(original, [...(trash.get(original) ?? []), key]);
+        continue;
+      }
       // Skip folder markers (created by some S3 consoles) and the legacy backup.
       if (key === '' || key.endsWith('/') || key === LEGACY_METADATA_KEY || key === WRITE_TEST_KEY) continue;
       if (this.exclusionEngine.isExcluded(key)) continue;
@@ -386,7 +472,7 @@ export class SyncAnalyzer {
       }
       remoteFiles.set(canonical, file);
     }
-    return { files: remoteFiles, duplicates };
+    return { files: remoteFiles, duplicates, trash };
   }
 
   private async getRemoteMtimes(
@@ -522,6 +608,12 @@ export class SyncAnalyzer {
       return { ...base, type: 'upload', size: local!.size, reason: 'local file newer' };
     }
     if (remoteChanged) {
+      // Aitta only ever replaces a version with a later mtime. An older one
+      // means QStorage went back to a previous version (for example a copy
+      // re-uploaded after a loss): downloading it would discard this version.
+      if (remoteMtime! < metadata.remoteMtime - MTIME_TOLERANCE_MS) {
+        return { ...base, type: 'conflict', size: local!.size, reason: 'QStorage has an older version than the one last synced here' };
+      }
       return { ...base, type: 'download', size: remote!.size, reason: 'remote file newer' };
     }
     return { ...base, type: 'unchanged', size: local!.size, reason: 'no changes since last sync' };

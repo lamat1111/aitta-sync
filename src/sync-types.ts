@@ -18,6 +18,12 @@ export interface FileMetadata {
   size: number;           // File size in bytes
   pendingRestoreMtime?: number; // Minimum remote mtime for the next upload of a recovered file
   remoteListing?: RemoteListing; // Listing fingerprint confirmed to carry remoteMtime (see RemoteListing)
+  /**
+   * When this device first found the file missing from QStorage and could not
+   * call it lost (a deletion record, or no way to tell). From then on it is a
+   * deletion to review, never re-uploaded as lost, even once records expire.
+   */
+  remoteDeletionSeenAt?: number;
 }
 
 /**
@@ -42,6 +48,7 @@ export interface RemoteListing {
 export interface SyncState {
   version: number;        // Schema version
   lastTrashPruneAt?: number; // Last attempt on this device for this target (epoch ms)
+  lastCheckedAt?: number; // Last complete analysis of the whole vault on this device (epoch ms)
   lastSyncedAt: number;   // Timestamp of last completed sync
   target?: string;        // "<bucket>/<prefix>" this state belongs to
   files: Record<string, FileMetadata>; // Keyed by relative vault path
@@ -75,6 +82,11 @@ export interface SyncAction {
   size?: number;
   reason: string;           // Human-readable reason (e.g., "local file newer")
   untracked?: boolean;      // Unchanged but not yet in metadata: record it so deletions propagate later
+  /**
+   * Upload of a file QStorage lost (missing without a trash copy): re-upload it
+   * with the remote mtime it had, so devices that synced it see no change.
+   */
+  restoreRemoteMtime?: number;
 }
 
 /**
@@ -95,6 +107,7 @@ export interface SyncPlan {
   remoteFileCount: number;
   trackedFileCount: number;       // Files in sync metadata before this plan
   massDeletion: boolean;          // Deletions look like an accident; needs explicit confirmation
+  massLoss?: boolean;             // So many lost files (re-uploads) that auto-sync asks first
 }
 
 /**

@@ -30,7 +30,7 @@ import type { Vault } from 'obsidian';
 import type { FileTransferManager } from './file-transfer';
 import type { SyncMetadataManager } from './sync-metadata';
 import type { ExclusionEngine } from './exclusion';
-import type { FileMetadata, SyncState, SyncPlan, SyncAction } from './sync-types';
+import type { FileMetadata, RemoteListing, SyncState, SyncPlan, SyncAction } from './sync-types';
 import { withRetry } from './error-handler';
 import { logger } from './logger';
 import { canonicalPath, icloudPlaceholderPath, FolderNames } from './path-names';
@@ -38,8 +38,11 @@ import { canonicalPath, icloudPlaceholderPath, FolderNames } from './path-names'
 // Tolerance for mtime comparison (filesystem rounding)
 export const MTIME_TOLERANCE_MS = 1000;
 
-// A metadata-only rewrite can look identical in a listing. Recheck it hourly.
-const REMOTE_OBSERVATION_MAX_AGE_MS = 60 * 60_000;
+// QStorage's LastModified has whole-second precision: measured 2026-11-30,
+// re-uploading identical bytes with new metadata within the same second left
+// the listing unchanged. Only remember a listing once the object has been
+// stable for longer than that, so a same-second rewrite cannot hide behind it.
+export const LISTING_SETTLE_MS = 10_000;
 
 // Metadata backup written by v1.0. No longer used, but old objects may exist.
 export const LEGACY_METADATA_KEY = '.sync-metadata.json';
@@ -59,14 +62,6 @@ interface RemoteFileInfo {
   etag?: string;
   size: number;
 }
-
-interface RemoteObservation {
-  file: RemoteFileInfo;
-  mtime: number;
-  checkedAt: number;
-}
-
-export type RemoteObservations = ReadonlyMap<string, RemoteObservation>;
 
 export function mtimesEqual(a: number, b: number): boolean {
   return Math.abs(a - b) <= MTIME_TOLERANCE_MS;
@@ -111,11 +106,11 @@ export class SyncAnalyzer {
     private exclusionEngine: ExclusionEngine,
     private compareCache: ContentCompareCache = new Map(),
     private shouldStop: () => boolean = () => false,
-    private previousRemoteObservations?: RemoteObservations,
   ) {}
 
   readonly inventory = new Map<string, string>();
-  readonly remoteObservations = new Map<string, RemoteObservation>();
+  /** Listing fingerprints confirmed by this analysis, keyed by canonical path. */
+  readonly confirmedListings = new Map<string, RemoteListing>();
 
   async analyze(
     awaitingIndex = new Map<string, string>(),
@@ -403,22 +398,25 @@ export class SyncAnalyzer {
   ): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
     const needsHead: string[] = [];
-    const now = Date.now();
+    // A file unchanged on this device since its last sync, with no pending
+    // restore. Only such a file may reuse or record a listing fingerprint, so
+    // a reused mtime can only ever confirm "unchanged". Uploads, deletions,
+    // conflicts and first syncs always use a fresh HeadObject.
+    const unchangedHere = (path: string) => {
+      const local = localFiles.get(path), history = tracked[path];
+      return Boolean(local && history && history.pendingRestoreMtime === undefined
+        && local.mtime === history.localMtime && local.size === history.size);
+    };
     for (const path of paths) {
       const file = remoteFiles.get(path)!;
-      const cached = this.previousRemoteObservations?.get(file.key);
-      const local = localFiles.get(path);
-      const history = tracked[path];
-      // Only reuse metadata for files already in sync. An upload, deletion,
-      // conflict or first sync always uses freshly checked metadata.
-      if (cached && local && history && history.pendingRestoreMtime === undefined
-        && local.mtime === history.localMtime && local.size === history.size
-        && cached.mtime === history.remoteMtime
-        && now >= cached.checkedAt && now - cached.checkedAt < REMOTE_OBSERVATION_MAX_AGE_MS
-        && file.etag === cached.file.etag && file.size === cached.file.size
-        && file.lastModified.getTime() === cached.file.lastModified.getTime()) {
-        mtimes.set(path, cached.mtime);
-        this.remoteObservations.set(file.key, cached);
+      const listing = tracked[path]?.remoteListing;
+      // Same ETag, size and LastModified as when HeadObject confirmed the
+      // mtime: the same object, so the same mtime. A rewrite with different
+      // bytes changes the ETag; a later rewrite changes LastModified.
+      if (listing && unchangedHere(path) && listing.mtime === tracked[path].remoteMtime
+        && typeof listing.etag === 'string' && listing.etag !== '' && file.etag === listing.etag
+        && file.size === listing.size && file.lastModified.getTime() === listing.lastModified) {
+        mtimes.set(path, listing.mtime);
       } else {
         needsHead.push(path);
       }
@@ -427,6 +425,7 @@ export class SyncAnalyzer {
     const total = needsHead.length;
     let done = 0;
     if (total) onProgress?.({ stage: 'timestamps', done, total });
+    const now = Date.now();
     const tasks = needsHead.map(path => async () => {
       if (this.shouldStop()) return;
       const file = remoteFiles.get(path)!;
@@ -436,11 +435,16 @@ export class SyncAnalyzer {
         mtimes.set(path, result.remoteMtime);
         const listedAt = file.lastModified.getTime();
         const headAt = result.lastModified?.getTime();
-        // HTTP Last-Modified can have second precision even if LIST has milliseconds.
+        // Remember the listing only if HEAD saw the same version LIST did
+        // (HTTP Last-Modified can have second precision even if LIST has
+        // milliseconds), it still carries the synced mtime, and it has settled.
         if (file.etag && file.etag === result.etag
-          && file.size === result.size && listedAt > 0
-          && (headAt === listedAt || headAt === Math.floor(listedAt / 1000) * 1000)) {
-          this.remoteObservations.set(file.key, { file, mtime: result.remoteMtime, checkedAt: now });
+          && file.size === result.size && listedAt > 0 && listedAt <= now - LISTING_SETTLE_MS
+          && (headAt === listedAt || headAt === Math.floor(listedAt / 1000) * 1000)
+          && unchangedHere(path) && result.remoteMtime === tracked[path].remoteMtime) {
+          this.confirmedListings.set(path, {
+            etag: file.etag, size: file.size, lastModified: listedAt, mtime: result.remoteMtime,
+          });
         }
       } catch (error) {
         logger.warn(`Failed to get remote mtime for ${path}:`, error);

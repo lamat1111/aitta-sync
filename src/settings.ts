@@ -370,7 +370,7 @@ export class AittaSettingTab extends PluginSettingTab {
       if (this.plugin.settings.autoSyncEnabled) {
         new Setting(containerEl)
           .setName('Check for changes from other devices')
-          .setDesc('How often auto-sync looks for changes made elsewhere, even when you are not editing.')
+          .setDesc('How often auto-sync looks for changes made elsewhere, even when you are not editing. Each check lists your files in QStorage, about one request per 1,000 files.')
           .addDropdown((dropdown) =>
             dropdown
               .addOptions({ '1': 'Every minute', '5': 'Every 5 minutes', '15': 'Every 15 minutes', '60': 'Every hour', '0': 'Never (only on local changes)' })

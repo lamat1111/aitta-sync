@@ -102,6 +102,7 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 - All network calls go through `ObsidianHttpHandler` (Obsidian `requestUrl`, with a timeout) and the bundle is built with `platform: 'browser'`. The plugin must load on Obsidian mobile, which has no Node built-ins; `npm test` fails if `dist/main.js` requires anything but `obsidian` (run `npm run build` first).
 - QStorage reads CopyObject's `CopySource` literally (no URL decoding) and rejects non-ASCII there; see `canCopyServerSide` in `file-transfer.ts`.
 - Files are identified by their NFC path (`canonicalPath`): sync history, plans and comparisons. Reads, writes, HEADs and deletes use the exact on-disk name (`action.localPath`) and bucket key (`action.remotePath`). QStorage keys are byte-exact (measured 2026-11-28: the NFC spelling of an NFD key is "not found"). Two names that differ only in Unicode form are skipped and reported, never merged.
+- HeadObject is skipped only for a file unchanged on this device whose listing (ETag, size, LastModified) matches the `remoteListing` stored in its sync history, so a reused mtime can only confirm "unchanged". A listing is stored only after a HEAD confirmed the synced mtime and the object is at least `LISTING_SETTLE_MS` old (QStorage's LastModified has whole-second precision: a same-second rewrite of identical bytes keeps the listing). Every `updateFileMetadata` clears it.
 - A delete is never planned for a file that has an iCloud placeholder (`.name.icloud`), and an upload is skipped if fewer bytes are read than `stat` reported.
 - Log through `logger` (not `console`), so lines reach the diagnostic report. Never log credentials; the report redacts them anyway (`redactSecrets`), and `diagnostics.test.ts` proves it.
 - No regex lookbehind or other post-Safari-14 features in `src/`: older iOS cannot even parse the bundle. The build targets `safari14` and a test checks the bundle.
@@ -119,4 +120,4 @@ These exist because each one was a real data-loss bug (see `.agents/reports/pre-
 
 The `.env` file at the repo root contains QStorage credentials and is gitignored. Never read, log or expose credentials in output.
 
-*Last updated: 2026-11-29*
+*Last updated: 2026-11-30*

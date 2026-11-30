@@ -16,6 +16,8 @@ export interface AittaSettings {
   bucketName: string;
   bucketPrefix: string;
   excludePatterns: string;  // One pattern per line
+  syncCommunityPlugins: boolean;
+  syncObsidianConfig: boolean;
   previousBucketPrefix: string;  // Tracks old prefix for migration
   autoSyncEnabled: boolean;
   autoSyncPaused: boolean;
@@ -30,6 +32,8 @@ export const DEFAULT_SETTINGS: AittaSettings = {
   bucketName: '',
   bucketPrefix: '',
   excludePatterns: '',
+  syncCommunityPlugins: true,
+  syncObsidianConfig: true,
   previousBucketPrefix: '',
   autoSyncEnabled: false,
   autoSyncPaused: false,
@@ -295,6 +299,31 @@ export class AittaSettingTab extends PluginSettingTab {
     );
 
     new Setting(containerEl).setName('Sync settings').setHeading();
+
+    const configSyncSettings = [
+      {
+        key: 'syncCommunityPlugins',
+        name: 'Sync community plugins',
+        description: 'Sync plugin files, plugin settings, and the enabled-plugin list on this device.',
+      },
+      {
+        key: 'syncObsidianConfig',
+        name: 'Sync other Obsidian configuration',
+        description: 'Sync other files in this device’s Obsidian configuration folder.',
+      },
+    ] as const;
+    for (const { key, name, description } of configSyncSettings) {
+      new Setting(containerEl)
+        .setName(name)
+        .setDesc(description + ' Turning this off leaves existing copies in place. When you turn it back on, differing copies are compared as a first sync.')
+        .addToggle(toggle => toggle
+          .setValue(this.plugin.settings[key])
+          .onChange(async value => {
+            this.plugin.settings[key] = value;
+            this.plugin.scheduleReinitialize();
+            await this.plugin.saveSettings();
+          }));
+    }
 
     new Setting(containerEl)
       .setName('Keep deleted notes in QStorage')

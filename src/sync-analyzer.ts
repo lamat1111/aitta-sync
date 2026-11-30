@@ -182,7 +182,7 @@ export class SyncAnalyzer {
       const local = localFiles.get(p), remote = remoteFiles.get(p), r = remoteMtimes.get(p);
       if (!local || !remote || r === undefined || local.size !== remote.size || duplicateNames.has(p)) return false;
       const previous = syncState.files[p];
-      if (!previous) return true;
+      if (!previous || previous.configSyncPaused) return true;
       return previous.pendingRestoreMtime === undefined
         && !mtimesEqual(local.mtime, previous.localMtime) && !mtimesEqual(r, previous.remoteMtime);
     });
@@ -204,7 +204,8 @@ export class SyncAnalyzer {
       excludedCount: 0,
       localFileCount: localFiles.size,
       remoteFileCount: remoteFiles.size,
-      trackedFileCount: Object.keys(syncState.files).filter(path => !this.exclusionEngine.isExcluded(path)).length,
+      trackedFileCount: Object.entries(syncState.files)
+        .filter(([path, history]) => !history.configSyncPaused && !this.exclusionEngine.isExcluded(path)).length,
       massDeletion: false,
     };
 
@@ -226,13 +227,16 @@ export class SyncAnalyzer {
 
       const local = localFiles.get(path) ?? null;
       const remote = remoteFiles.get(path) ?? null;
-      const metadata = syncState.files[path];
+      const history = syncState.files[path];
+      // A pause breaks the comparison baseline. Keep the record for the on-disk
+      // existence check in case Obsidian's index omits this file.
+      const metadata = history?.configSyncPaused ? undefined : history;
       if (remote && metadata?.remoteDeletionSeenAt !== undefined) this.deletionsUndone.add(path);
 
       // Obsidian may still be indexing a file moved out of staging. Check the
       // filesystem before using absence from the index as evidence of deletion.
       if (local) awaitingIndex.delete(path);
-      if (!local && (metadata || awaitingIndex.has(path))) {
+      if (!local && (history || awaitingIndex.has(path))) {
         const indexedPath = awaitingIndex.get(path) ?? folders.resolveNewFile(path);
         try {
           if (await this.vault.adapter.exists(indexedPath)) {
@@ -490,7 +494,7 @@ export class SyncAnalyzer {
     // conflicts and first syncs always use a fresh HeadObject.
     const unchangedHere = (path: string) => {
       const local = localFiles.get(path), history = tracked[path];
-      return Boolean(local && history && history.pendingRestoreMtime === undefined
+      return Boolean(local && history && !history.configSyncPaused && history.pendingRestoreMtime === undefined
         && local.mtime === history.localMtime && local.size === history.size);
     };
     for (const path of paths) {

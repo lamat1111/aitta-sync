@@ -18,6 +18,7 @@ export interface FileMetadata {
   size: number;           // File size in bytes
   pendingRestoreMtime?: number; // Minimum remote mtime for the next upload of a recovered file
   remoteListing?: RemoteListing; // Listing fingerprint confirmed to carry remoteMtime (see RemoteListing)
+  configSyncPaused?: true; // This baseline predates a pause and cannot be used after re-enabling sync
   /**
    * When this device first found the file missing from QStorage and could not
    * call it lost (a deletion record, or no way to tell). From then on it is a
@@ -115,7 +116,11 @@ export interface SyncPlan {
  */
 export interface ExclusionConfig {
   userPatterns: string[];  // From settings (one per line)
+  syncCommunityPlugins?: boolean;
+  syncObsidianConfig?: boolean;
 }
+
+export type ConfigSyncGroup = 'syncCommunityPlugins' | 'syncObsidianConfig';
 
 /**
  * ConflictResolutionChoice - user's choice for resolving a conflict

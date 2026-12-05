@@ -31,6 +31,38 @@ async function editedNote() {
 
 // --- Retrying unconfirmed overwrites ----------------------------------------
 
+test('a failed batch listing falls back to checking and retrying individual plugin files', async t => {
+  const s3 = new FakeS3();
+  const vault = new FakeVault();
+  for (let i = 0; i < 14; i++) vault.edit(`note-${i}.md`, 'note');
+  const pluginFiles = ['.obsidian/plugins/example/main.js', '.obsidian/plugins/example/styles.css'];
+  for (const path of pluginFiles) vault.edit(path, path);
+  const device = await makeDevice(s3, vault);
+  const plan = await device.analyze();
+  assert.equal(plan.uploads.length, 16);
+
+  const dropped = new Set<string>();
+  const keys = new Set(pluginFiles.map(path => `vault/${path}`));
+  s3.dropPut = key => keys.has(key) && !dropped.has(key) && Boolean(dropped.add(key));
+  const send = s3.send.bind(s3);
+  let listFailures = 0;
+  t.mock.method(s3, 'send', async (command: any) => {
+    if (command.constructor.name.startsWith('ListObjectsV2Command') && listFailures < 4) {
+      listFailures++;
+      throw new Error('Temporary listing failure');
+    }
+    return send(command);
+  });
+
+  const result = await device.executePlan(plan);
+  assert.equal(listFailures, 4);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.uploaded, 16);
+  assert.equal(puts(s3), 18);
+  for (const path of pluginFiles) assert.equal(s3.text(`vault/${path}`), path);
+  assert.deepEqual(count(await device.analyze()), NO_CHANGES);
+});
+
 test('an overwrite QStorage acknowledges but does not keep is retried and confirmed', async () => {
   const { s3, vault, device } = await editedNote();
   let attempts = 0;

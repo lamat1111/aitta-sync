@@ -1034,7 +1034,7 @@ export class SyncEngine {
     const transfer = this.requireTransfer();
     const pending = new Map<SyncAction, PendingUpload>();
     const unverified = (action: SyncAction) => errors.push({ path: action.path, error: UNVERIFIED_UPLOAD });
-    let toCheck = [...uploads];
+    const toCheck = [...uploads];
     let listed = new Map<string, { size: number; etag?: string }>();
     // One paginated listing checks the bulk of a first sync in a few requests.
     // Only new objects: a dropped overwrite with the same bytes keeps the same
@@ -1045,9 +1045,7 @@ export class SyncEngine {
         const files = await withRetry(() => transfer.listRemoteFiles());
         listed = new Map(files.map(file => [file.key, file]));
       } catch (error) {
-        logger.warn('Could not verify the new upload batch:', error);
-        for (const [action] of fresh) unverified(action);
-        toCheck = toCheck.filter(([, upload]) => upload.baseline !== null);
+        logger.warn('Could not list the new upload batch. Checking each upload individually:', error);
       }
     }
 
